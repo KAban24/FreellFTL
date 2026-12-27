@@ -472,6 +472,8 @@ GCC 12.2.0 container run after review fixes (`-O3 -DNDEBUG`, 5 trials, same chec
 
 Host: AMD Ryzen 9 7845HX, Linux x86-64, GCC 16.2.1 / Clang 23.1.6, `-O3 -DNDEBUG`, strict warnings, 7 trials, pinned CPU 23, one noisy host. Ratio = STL median ÷ FTL median (>1 = FTL faster). Both sides get identical inputs/RNG/logical work and must produce bit-identical checksums and `ops`; FTL/STL trial order alternates each trial (ABBA).
 
+Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_ring` and `hft_mpsc_ring` (suite is now 34 cases); its numbers are kept as the historical record of that run.
+
 | Case | GCC ns/op FTL / STL / × | Clang ns/op FTL / STL / × |
 |---|---:|---:|
 | `hft_l2_l3_orderbook` | 27.785 / 33.721 / 1.214× | 25.927 / 32.828 / 1.266× |

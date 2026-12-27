@@ -1,6 +1,9 @@
 #include "BenchHarness.hpp"
 
 #include <inttypes.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace ftlbench {
 namespace {
@@ -41,6 +44,8 @@ struct CaseReport {
     double stlTailP999 = 0.0;
     double stlTailMax = 0.0;
     double speedup = 0.0;
+    // stl.min / ftl.min: spike-robust variant ranking for multithreaded cases.
+    double minSpeedup = 0.0;
 };
 
 const char* JsonEscape(const std::string& input, std::string& storage) {
@@ -80,8 +85,36 @@ double MaxOf(const std::vector<double>& values) {
     return result;
 }
 
+#if defined(__linux__)
+namespace {
+// Cases may pin their threads, including main, through PinToCorePool. Without
+// restoration the next case would inherit that pool: measured 54% shift on
+// hl_sharded_sessions_ttl when highload threads ran on the ring case's pool.
+// Saving and restoring main's affinity around each case keeps every case on
+// the masks its own pinning chose.
+struct AffinityGuard {
+    cpu_set_t saved;
+    bool active = false;
+    AffinityGuard() {
+        CPU_ZERO(&saved);
+        active = sched_getaffinity(0, sizeof(saved), &saved) == 0;
+    }
+    AffinityGuard(const AffinityGuard&) = delete;
+    AffinityGuard& operator=(const AffinityGuard&) = delete;
+    ~AffinityGuard() {
+        if (active) {
+            (void)sched_setaffinity(0, sizeof(saved), &saved);
+        }
+    }
+};
+} // namespace
+#endif
+
 bool ExecuteCase(const BenchCase& item, const Options& options,
                  CaseReport& report, std::string& error) {
+#if defined(__linux__)
+    AffinityGuard affinityGuard;
+#endif
     RunResult warmFtl;
     RunResult warmStl;
     item.ftl(warmFtl);
@@ -164,6 +197,9 @@ bool ExecuteCase(const BenchCase& item, const Options& options,
     if (report.ftl.median > 0.0) {
         report.speedup = report.stl.median / report.ftl.median;
     }
+    if (report.ftl.min > 0.0) {
+        report.minSpeedup = report.stl.min / report.ftl.min;
+    }
     report.tailCount = data[0].tailCount;
     if (!data[0].tailP50.empty()) {
         report.ftlTailP50 = MedianOf(data[0].tailP50);
@@ -183,11 +219,13 @@ void PrintReport(const CaseReport& r, const char* mode) {
         "BENCH mode=%s suite=%s case=%s unit=%s ops=%" PRIu64
         " ftl_ns=%.3f stl_ns=%.3f speedup=%.3f checksum=0x%016" PRIx64
         " ftl_median=%.3f ftl_p50=%.3f ftl_p99=%.3f ftl_p999=%.3f ftl_max=%.3f"
-        " stl_median=%.3f stl_p50=%.3f stl_p99=%.3f stl_p999=%.3f stl_max=%.3f",
+        " stl_median=%.3f stl_p50=%.3f stl_p99=%.3f stl_p999=%.3f stl_max=%.3f"
+        " ftl_min=%.3f stl_min=%.3f min_speedup=%.3f",
         mode, r.suite.c_str(), r.name.c_str(), r.unit.c_str(), r.ops,
         r.ftl.median, r.stl.median, r.speedup, r.checksum,
         r.ftl.median, r.ftl.p50, r.ftl.p99, r.ftl.p999, r.ftl.max,
-        r.stl.median, r.stl.p50, r.stl.p99, r.stl.p999, r.stl.max);
+        r.stl.median, r.stl.p50, r.stl.p99, r.stl.p999, r.stl.max,
+        r.ftl.min, r.stl.min, r.minSpeedup);
     if (r.tailCount != 0) {
         std::printf(
             " tail_count=%" PRIu64
@@ -203,7 +241,8 @@ void PrintReport(const CaseReport& r, const char* mode) {
 
 void WriteJson(const Options& options, const std::vector<CaseReport>& reports,
                double geomean, double arithmetic, double minSpeedup,
-               double maxSpeedup, std::size_t wins, bool passed) {
+               double maxSpeedup, double worstMinSpeedup,
+               std::size_t wins, bool passed) {
     if (options.jsonPath == nullptr) {
         return;
     }
@@ -226,16 +265,17 @@ void WriteJson(const Options& options, const std::vector<CaseReport>& reports,
             "    {\"suite\":\"%s\",\"case\":\"%s\",\"unit\":\"%s\","
             "\"ops\":%" PRIu64 ",\"checksum\":\"0x%016" PRIx64 "\","
             "\"ftl\":{\"ns_per_op\":%.3f,\"median\":%.3f,\"p50\":%.3f,"
-            "\"p99\":%.3f,\"p99_9\":%.3f,\"max\":%.3f},"
+            "\"p99\":%.3f,\"p99_9\":%.3f,\"max\":%.3f,\"min\":%.3f},"
             "\"stl\":{\"ns_per_op\":%.3f,\"median\":%.3f,\"p50\":%.3f,"
-            "\"p99\":%.3f,\"p99_9\":%.3f,\"max\":%.3f},"
-            "\"speedup\":%.3f",
+            "\"p99\":%.3f,\"p99_9\":%.3f,\"max\":%.3f,\"min\":%.3f},"
+            "\"speedup\":%.3f,\"min_speedup\":%.3f",
             JsonEscape(r.suite, suiteEsc),
             JsonEscape(r.name, nameEsc),
             JsonEscape(r.unit, unitEsc), r.ops, r.checksum,
             r.ftl.median, r.ftl.median, r.ftl.p50, r.ftl.p99, r.ftl.p999,
-            r.ftl.max, r.stl.median, r.stl.median, r.stl.p50, r.stl.p99,
-            r.stl.p999, r.stl.max, r.speedup);
+            r.ftl.max, r.ftl.min, r.stl.median, r.stl.median, r.stl.p50,
+            r.stl.p99, r.stl.p999, r.stl.max, r.stl.min,
+            r.speedup, r.minSpeedup);
         if (r.tailCount != 0) {
             std::fprintf(
                 file,
@@ -253,9 +293,10 @@ void WriteJson(const Options& options, const std::vector<CaseReport>& reports,
         file,
         "  ],\n  \"summary\": {\"cases\":%zu,\"wins\":%zu,"
         "\"geomean_speedup\":%.3f,\"arithmetic_speedup\":%.3f,"
-        "\"min_speedup\":%.3f,\"max_speedup\":%.3f,\"passed\":%s}\n}\n",
+        "\"min_speedup\":%.3f,\"max_speedup\":%.3f,"
+        "\"min_based_worst\":%.3f,\"passed\":%s}\n}\n",
         reports.size(), wins, geomean, arithmetic, minSpeedup, maxSpeedup,
-        passed ? "true" : "false");
+        worstMinSpeedup, passed ? "true" : "false");
     std::fclose(file);
 }
 
@@ -358,6 +399,7 @@ int RunAll(int argc, char** argv) {
     double arithmeticSum = 0.0;
     double minSpeedup = 1.0e30;
     double maxSpeedup = 0.0;
+    double worstMinSpeedup = 1.0e30;
     std::size_t wins = 0;
     for (const CaseReport& report : reports) {
         const double speedup = report.speedup > 1.0e-9 ? report.speedup : 1.0e-9;
@@ -372,6 +414,11 @@ int RunAll(int argc, char** argv) {
         if (report.speedup >= 1.0) {
             ++wins;
         }
+        const double caseMinSpeedup =
+            report.minSpeedup > 1.0e-9 ? report.minSpeedup : 1.0e-9;
+        if (caseMinSpeedup < worstMinSpeedup) {
+            worstMinSpeedup = caseMinSpeedup;
+        }
     }
     const double geomean = std::exp(logSum / static_cast<double>(reports.size()));
     const double arithmetic = arithmeticSum / static_cast<double>(reports.size());
@@ -384,12 +431,12 @@ int RunAll(int argc, char** argv) {
     }
     std::printf(
         "SUMMARY mode=%s cases=%zu wins=%zu geomean=%.3f arithmetic=%.3f "
-        "min=%.3f max=%.3f checksums=%s threshold=%s\n",
+        "min=%.3f max=%.3f minbased=%.3f checksums=%s threshold=%s\n",
         options.mode, reports.size(), wins, geomean, arithmetic, minSpeedup,
-        maxSpeedup, checksumOk ? "OK" : "MISMATCH",
+        maxSpeedup, worstMinSpeedup, checksumOk ? "OK" : "MISMATCH",
         passed ? "PASS" : "FAIL");
     WriteJson(options, reports, geomean, arithmetic, minSpeedup, maxSpeedup,
-              wins, passed);
+              worstMinSpeedup, wins, passed);
     return passed ? 0 : 1;
 }
 

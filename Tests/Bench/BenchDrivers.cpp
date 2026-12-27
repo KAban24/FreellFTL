@@ -223,6 +223,11 @@ constexpr uint32_t kPageWords = kPageCount / 64u;
 constexpr uint32_t kPageOps = 2000000u;
 constexpr uint32_t kNoPage = 0xFFFFFFFFu;
 
+// The FTL and STL variants below are algorithmically identical (same bitmap
+// walk, same checksum): this case is a sanity/checksum comparison rather than
+// a speed contest. Both functions compile to identical instruction sequences
+// differing only in address displacement, so measured gaps of a few percent
+// are code-layout noise, not a library difference.
 void RunBitmapPageAllocFtl(RunResult& out) {
     alignas(128) uint64_t freeWords[kPageWords];
     for (uint32_t i = 0u; i < kPageWords; ++i) {

@@ -351,6 +351,8 @@ Source: `Tests/Bench/` (`BenchMain`, `BenchHarness`, `BenchHft`, `BenchHighload`
 
 Host: AMD Ryzen 9 7845HX, Linux x86-64, GCC 16.2.1 / Clang 23.1.6, strict warnings, `-fno-exceptions -fno-rtti`, `-O3 -DNDEBUG`, 7 trials, pinned CPU 23, one noisy host. Ratio = STL median / FTL median (>1 = FTL faster).
 
+Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_ring` and `hft_mpsc_ring` (suite is now 34 cases); its numbers are kept as the historical record of that run.
+
 | Case | GCC ns/op FTL / STL / × | Clang ns/op FTL / STL / × |
 |---|---:|---:|
 | `hft_l2_l3_orderbook` | 27.785 / 33.721 / 1.214× | 25.927 / 32.828 / 1.266× |

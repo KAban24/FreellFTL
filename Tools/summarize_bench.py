@@ -17,7 +17,8 @@ def main(argv):
             f"geomean={summary.get('geomean_speedup', 0):.3f} "
             f"mean={summary.get('arithmetic_speedup', 0):.3f} "
             f"min={summary.get('min_speedup', 0):.3f} "
-            f"max={summary.get('max_speedup', 0):.3f}"
+            f"max={summary.get('max_speedup', 0):.3f} "
+            f"minbased={summary.get('min_based_worst', 0):.3f}"
         )
         for entry in data.get("cases", []):
             tail = ""

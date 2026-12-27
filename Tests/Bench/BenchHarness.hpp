@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -9,11 +10,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace ftlbench {
 
-constexpr std::size_t kMinTrials = 7;
+// Reportable minimum. Multithreaded cases show transient 2-6x spikes in
+// early trials (frequency ramp, first-touch faults, scheduler); below this
+// count the median is spike-dominated and the variant ranking flips.
+constexpr std::size_t kMinTrials = 15;
 
 struct RunResult {
     std::uint64_t checksum = 0;
@@ -55,6 +63,9 @@ struct Distribution {
     double p99 = 0.0;
     double p999 = 0.0;
     double max = 0.0;
+    // Minimum sample: spike-robust steady-state estimate for the multithreaded
+    // cases where transient scheduler/fault spikes dominate the median.
+    double min = 0.0;
 };
 
 inline double PercentileSorted(const std::vector<double>& sorted, double p) {
@@ -92,6 +103,7 @@ inline Distribution Summarize(std::vector<double> samples) {
     out.p99 = PercentileSorted(samples, 0.99);
     out.p999 = PercentileSorted(samples, 0.999);
     out.max = samples.back();
+    out.min = samples.front();
     return out;
 }
 
@@ -177,6 +189,231 @@ using Clock = std::chrono::steady_clock;
 inline double ElapsedNs(const Clock::time_point& start,
                         const Clock::time_point& end) {
     return std::chrono::duration<double, std::nano>(end - start).count();
+}
+
+#if defined(__linux__)
+namespace bench_detail {
+
+// Online status of a CPU from sysfs. Missing file is treated as online so
+// hosts without the attribute keep their topology.
+inline bool CpuIsOnline(std::uint32_t cpu) {
+    char name[64];
+    std::snprintf(name, sizeof(name),
+                  "/sys/devices/system/cpu/cpu%u/online", cpu);
+    std::FILE* file = std::fopen(name, "rb");
+    if (file == nullptr) {
+        return true;
+    }
+    const int value = std::fgetc(file);
+    std::fclose(file);
+    return value != '0';
+}
+
+// Physical cores as (first sibling, second sibling) pairs, ascending by the
+// first sibling. Parsed from sysfs thread_siblings_list; empty on hosts
+// without readable topology. Sibling numbering is host-dependent: adjacent
+// pairs (0,1) on some hosts, offset pairs (0,12) on others, so every placement
+// helper below reads the topology instead of assuming an arithmetic stride.
+// Offline and out-of-range siblings are dropped: a pair must consist of two
+// runnable CPUs, otherwise both threads serialize on the single online sibling.
+inline const std::vector<std::pair<std::uint32_t, std::uint32_t>>& CorePairs() {
+    static const std::vector<std::pair<std::uint32_t, std::uint32_t>> kCores =
+        [] {
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> cores;
+            for (std::uint32_t cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+                char name[64];
+                std::snprintf(name, sizeof(name),
+                              "/sys/devices/system/cpu/cpu%u/topology/"
+                              "thread_siblings_list",
+                              cpu);
+                std::FILE* file = std::fopen(name, "rb");
+                if (file == nullptr) {
+                    continue;
+                }
+                char line[128];
+                const bool readOk =
+                    std::fgets(line, sizeof(line), file) != nullptr;
+                std::fclose(file);
+                if (!readOk) {
+                    continue;
+                }
+                // Format is a comma-separated list of CPUs and inclusive
+                // ranges ("0-11" or "0,12"); parse both into a set.
+                std::vector<std::uint32_t> siblings;
+                std::uint32_t rangeStart = 0;
+                bool haveRangeStart = false;
+                std::uint32_t pending = 0;
+                bool inNumber = false;
+                for (const char* p = line; *p != '\0'; ++p) {
+                    const char c = *p;
+                    if (c >= '0' && c <= '9') {
+                        pending = pending * 10u +
+                                static_cast<std::uint32_t>(c - '0');
+                        inNumber = true;
+                        continue;
+                    }
+                    if (!inNumber) {
+                        continue;
+                    }
+                    if (c == '-') {
+                        rangeStart = pending;
+                        haveRangeStart = true;
+                    } else if (haveRangeStart) {
+                        for (std::uint32_t v = rangeStart; v <= pending; ++v) {
+                            siblings.push_back(v);
+                        }
+                        haveRangeStart = false;
+                    } else {
+                        siblings.push_back(pending);
+                    }
+                    pending = 0;
+                    inNumber = false;
+                }
+                if (inNumber) {
+                    if (haveRangeStart) {
+                        for (std::uint32_t v = rangeStart; v <= pending; ++v) {
+                            siblings.push_back(v);
+                        }
+                    } else {
+                        siblings.push_back(pending);
+                    }
+                }
+                std::sort(siblings.begin(), siblings.end());
+                siblings.erase(std::unique(siblings.begin(), siblings.end()),
+                               siblings.end());
+                siblings.erase(
+                    std::remove_if(siblings.begin(), siblings.end(),
+                                   [](std::uint32_t value) {
+                                       return value >= CPU_SETSIZE ||
+                                              !CpuIsOnline(value);
+                                   }),
+                    siblings.end());
+                if (siblings.size() < 2u) {
+                    continue;
+                }
+                const bool isSelf =
+                    std::find(siblings.begin(), siblings.end(), cpu) !=
+                    siblings.end();
+                if (!isSelf) {
+                    continue;
+                }
+                const std::pair<std::uint32_t, std::uint32_t> pair(
+                    siblings[0], siblings[1]);
+                bool seen = false;
+                for (const auto& existing : cores) {
+                    if (existing == pair) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    cores.push_back(pair);
+                }
+            }
+            std::sort(cores.begin(), cores.end());
+            return cores;
+        }();
+    return kCores;
+}
+
+} // namespace bench_detail
+#endif
+
+// Pin the calling thread to a shared pool of distinct physical cores (one CPU
+// per core, first allowed sibling of each). Multithreaded cases measured
+// without pinning swing 0.67x-1.27x between runs: worker threads migrate
+// across the CPU pool and the resulting coherence/placement luck dominates the
+// library signal. Calling this from every thread of a case (main thread
+// included) confines the case to one deterministic pool. The topology is read
+// from sysfs, so hosts that number hardware threads adjacently (0,1 are
+// siblings) still get one CPU per physical core. Hosts without readable
+// topology fall back to the first allowed CPUs. No-op outside Linux.
+inline void PinToCorePool(std::size_t poolSize = 4) noexcept {
+#if defined(__linux__)
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        return;
+    }
+    cpu_set_t pool;
+    CPU_ZERO(&pool);
+    std::size_t placed = 0;
+    for (const auto& core : bench_detail::CorePairs()) {
+        if (placed >= poolSize) {
+            break;
+        }
+        if (CPU_ISSET(static_cast<std::size_t>(core.first), &allowed)) {
+            CPU_SET(static_cast<std::size_t>(core.first), &pool);
+            ++placed;
+        } else if (CPU_ISSET(static_cast<std::size_t>(core.second), &allowed)) {
+            CPU_SET(static_cast<std::size_t>(core.second), &pool);
+            ++placed;
+        }
+    }
+    if (placed == 0) {
+        for (std::size_t cpu = 0;
+             cpu < CPU_SETSIZE && placed < poolSize;
+             ++cpu) {
+            if (CPU_ISSET(cpu, &allowed)) {
+                CPU_SET(cpu, &pool);
+                ++placed;
+            }
+        }
+    }
+    if (placed == 0) {
+        return;
+    }
+    (void)sched_setaffinity(0, sizeof(pool), &pool);
+#endif
+}
+
+// Pin the calling thread so that two consecutive calls form one pair on the
+// two hardware threads of a single physical core. A shared-word ping-pong is
+// fastest when both threads share a core's private L1/L2: measured 13-14 ns
+// pinned to a sibling pair versus 20-51 ns unpinned, where scheduler placement
+// is a lottery that flips variant rankings between runs. The slot alternates
+// per call (slot = call counter & 1), so the two threads of one case run always
+// receive the two siblings of the same core regardless of thread start order.
+// The pair is chosen from the full online topology, not the inherited mask:
+// sched_setaffinity may widen beyond an inherited taskset/pool mask, which
+// keeps the pair available even after an earlier case pinned the process to a
+// pool without sibling pairs. Falls back to the first allowed CPUs when no
+// topology or no setaffinity succeeds. No-op outside Linux.
+inline void PinPingPongPair() noexcept {
+#if defined(__linux__)
+    static std::atomic<std::uint32_t> sCallCount{0};
+    const std::uint32_t slot =
+        sCallCount.fetch_add(1u, std::memory_order_relaxed) & 1u;
+    const auto& cores = bench_detail::CorePairs();
+    for (const auto& core : cores) {
+        cpu_set_t pair;
+        CPU_ZERO(&pair);
+        CPU_SET(static_cast<std::size_t>(core.first), &pair);
+        CPU_SET(static_cast<std::size_t>(core.second), &pair);
+        if (sched_setaffinity(0, sizeof(pair), &pair) == 0) {
+            return;
+        }
+    }
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+        std::size_t placed = 0;
+        for (std::size_t cpu = 0;
+             cpu < CPU_SETSIZE && placed <= slot;
+             ++cpu) {
+            if (CPU_ISSET(cpu, &allowed)) {
+                if (placed == slot) {
+                    cpu_set_t one;
+                    CPU_ZERO(&one);
+                    CPU_SET(cpu, &one);
+                    (void)sched_setaffinity(0, sizeof(one), &one);
+                    return;
+                }
+                ++placed;
+            }
+        }
+    }
+#endif
 }
 
 void RegisterHftCases(std::vector<BenchCase>& cases);

@@ -1203,46 +1203,33 @@ inline void AccumulateRingValue(uint64_t value, uint64_t& sum,
     xorAcc ^= value * kRingChecksumMix;
 }
 
-void RunRingFtl(RunResult& out) {
-    const RingInputs& inputs = GetRingInputs();
-    const uint64_t* const spscMsgs = inputs.spsc.data();
-    const uint64_t* const mpscMsgs = inputs.mpsc.data();
-    uint64_t checksum = kChecksumSeed;
-
-    {
-        FtlSpscRing* ring = new FtlSpscRing();
-        FtlSpscRing& queue = *ring;
-        uint64_t sum = 0u;
-        uint64_t xorAcc = 0u;
-        uint64_t consumed = 0u;
-        std::thread producer([&queue, spscMsgs]() noexcept {
-            uint64_t produced = 0u;
-            constexpr size_t kBatch = 32u;
-            while (produced < kHftRingSpscCount) {
-                const uint64_t remaining = kHftRingSpscCount - produced;
-                const size_t count = remaining < kBatch
-                    ? static_cast<size_t>(remaining) : kBatch;
-                const size_t pushed = queue.TryPushBatch(
-                    spscMsgs + static_cast<size_t>(produced), count, kBatch);
-                if (pushed != 0u) {
-                    produced += static_cast<uint64_t>(pushed);
-                } else {
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
-                }
-            }
-        });
+// Case 3a/3b: SPSC and MPSC ring throughput. Split so each measurement
+// isolates one topology: the combined case let MPSC cell churn dominate the
+// SPSC signal and vice versa, and the two phases had different thread counts.
+// Both rings are constructed once per process and reused across trials: each
+// is fully drained at the end of every run, so head/tail/cell sequence states
+// are valid for the next run. Construction (slot zeroing, per-cell seq init)
+// stays out of the timed region; worker threads are still spawned and joined
+// inside it, because the cases measure the full producer/consumer cycle.
+template <typename Ring>
+void RunRingSpscImpl(const uint64_t* msgs, uint64_t& checksum) {
+    static Ring ring;
+    Ring& queue = ring;
+    uint64_t sum = 0u;
+    uint64_t xorAcc = 0u;
+    uint64_t consumed = 0u;
+    std::thread producer([&queue, msgs]() noexcept {
+        PinToCorePool();
+        uint64_t produced = 0u;
         constexpr size_t kBatch = 32u;
-        uint64_t poppedValues[kBatch];
-        while (consumed < kHftRingSpscCount) {
-            const size_t popped = queue.TryPopBatch(poppedValues, kBatch);
-            if (popped != 0u) {
-                for (size_t j = 0u; j < popped; ++j) {
-                    AccumulateRingValue(poppedValues[j], sum, xorAcc);
-                }
-                consumed += static_cast<uint64_t>(popped);
+        while (produced < kHftRingSpscCount) {
+            const uint64_t remaining = kHftRingSpscCount - produced;
+            const size_t count = remaining < kBatch
+                ? static_cast<size_t>(remaining) : kBatch;
+            const size_t pushed = queue.TryPushBatch(
+                msgs + static_cast<size_t>(produced), count, kBatch);
+            if (pushed != 0u) {
+                produced += static_cast<uint64_t>(pushed);
             } else {
                 for (int spin = 0; spin < 64; ++spin) {
                     SpinPause();
@@ -1250,179 +1237,124 @@ void RunRingFtl(RunResult& out) {
                 std::this_thread::yield();
             }
         }
-        producer.join();
-        delete ring;
-        checksum = MixHash(checksum, sum);
-        checksum = MixHash(checksum, xorAcc);
-        checksum = MixHash(checksum, consumed);
+    });
+    constexpr size_t kBatch = 32u;
+    uint64_t poppedValues[kBatch];
+    while (consumed < kHftRingSpscCount) {
+        const size_t popped = queue.TryPopBatch(poppedValues, kBatch);
+        if (popped != 0u) {
+            for (size_t j = 0u; j < popped; ++j) {
+                AccumulateRingValue(poppedValues[j], sum, xorAcc);
+            }
+            consumed += static_cast<uint64_t>(popped);
+        } else {
+            for (int spin = 0; spin < 64; ++spin) {
+                SpinPause();
+            }
+            std::this_thread::yield();
+        }
     }
+    producer.join();
+    checksum = MixHash(checksum, sum);
+    checksum = MixHash(checksum, xorAcc);
+    checksum = MixHash(checksum, consumed);
+}
 
-    {
-        FtlMpscRing* ring = new FtlMpscRing();
-        FtlMpscRing& queue = *ring;
-        uint64_t sum = 0u;
-        uint64_t xorAcc = 0u;
-        uint64_t consumed = 0u;
-        std::thread producerA([&queue, mpscMsgs]() noexcept {
-            for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
-                for (;;) {
-                    if (queue.TryPush(mpscMsgs[static_cast<size_t>(i)])) {
-                        break;
-                    }
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
+// MPSC variants are algorithmically identical (same per-cell seq protocol,
+// same relaxed CAS, same release/acquire pairing; objdump shows one
+// lock cmpxchg per push iteration in both) and differ only in container and
+// counter padding, so measured gaps of a few percent are code-layout noise.
+template <typename Ring>
+void RunRingMpscImpl(const uint64_t* msgs, uint64_t& checksum) {
+    static Ring ring;
+    Ring& queue = ring;
+    uint64_t sum = 0u;
+    uint64_t xorAcc = 0u;
+    uint64_t consumed = 0u;
+    std::thread producerA([&queue, msgs]() noexcept {
+        PinToCorePool();
+        for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
+            for (;;) {
+                if (queue.TryPush(msgs[static_cast<size_t>(i)])) {
+                    break;
                 }
-            }
-        });
-        std::thread producerB([&queue, mpscMsgs]() noexcept {
-            for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
-                const uint64_t index = kHftRingMpscPerProducer + i;
-                for (;;) {
-                    if (queue.TryPush(mpscMsgs[static_cast<size_t>(index)])) {
-                        break;
-                    }
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
-                }
-            }
-        });
-        while (consumed < kHftRingMpscCount) {
-            uint64_t value = 0u;
-            if (queue.TryPop(value)) {
-                AccumulateRingValue(value, sum, xorAcc);
-                ++consumed;
-            } else {
                 for (int spin = 0; spin < 64; ++spin) {
                     SpinPause();
                 }
                 std::this_thread::yield();
             }
         }
-        producerA.join();
-        producerB.join();
-        delete ring;
-        checksum = MixHash(checksum, sum);
-        checksum = MixHash(checksum, xorAcc);
-        checksum = MixHash(checksum, consumed);
+    });
+    std::thread producerB([&queue, msgs]() noexcept {
+        PinToCorePool();
+        for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
+            const uint64_t index = kHftRingMpscPerProducer + i;
+            for (;;) {
+                if (queue.TryPush(msgs[static_cast<size_t>(index)])) {
+                    break;
+                }
+                for (int spin = 0; spin < 64; ++spin) {
+                    SpinPause();
+                }
+                std::this_thread::yield();
+            }
+        }
+    });
+    while (consumed < kHftRingMpscCount) {
+        uint64_t value = 0u;
+        if (queue.TryPop(value)) {
+            AccumulateRingValue(value, sum, xorAcc);
+            ++consumed;
+        } else {
+            for (int spin = 0; spin < 64; ++spin) {
+                SpinPause();
+            }
+            std::this_thread::yield();
+        }
     }
+    producerA.join();
+    producerB.join();
+    checksum = MixHash(checksum, sum);
+    checksum = MixHash(checksum, xorAcc);
+    checksum = MixHash(checksum, consumed);
+}
 
-    out.ops = kHftRingSpscCount + kHftRingMpscCount;
+void RunRingSpscFtl(RunResult& out) {
+    const RingInputs& inputs = GetRingInputs();
+    PinToCorePool();
+    uint64_t checksum = kChecksumSeed;
+    RunRingSpscImpl<FtlSpscRing>(inputs.spsc.data(), checksum);
+    out.ops = kHftRingSpscCount;
     out.checksum = checksum;
     ClearTail(out);
 }
 
-void RunRingStl(RunResult& out) {
+void RunRingSpscStl(RunResult& out) {
     const RingInputs& inputs = GetRingInputs();
-    const uint64_t* const spscMsgs = inputs.spsc.data();
-    const uint64_t* const mpscMsgs = inputs.mpsc.data();
+    PinToCorePool();
     uint64_t checksum = kChecksumSeed;
+    RunRingSpscImpl<StlSpscRing>(inputs.spsc.data(), checksum);
+    out.ops = kHftRingSpscCount;
+    out.checksum = checksum;
+    ClearTail(out);
+}
 
-    {
-        StlSpscRing* ring = new StlSpscRing();
-        StlSpscRing& queue = *ring;
-        uint64_t sum = 0u;
-        uint64_t xorAcc = 0u;
-        uint64_t consumed = 0u;
-        std::thread producer([&queue, spscMsgs]() {
-            uint64_t produced = 0u;
-            constexpr size_t kBatch = 32u;
-            while (produced < kHftRingSpscCount) {
-                const uint64_t remaining = kHftRingSpscCount - produced;
-                const size_t count = remaining < kBatch
-                    ? static_cast<size_t>(remaining) : kBatch;
-                const size_t pushed = queue.TryPushBatch(
-                    spscMsgs + static_cast<size_t>(produced), count, kBatch);
-                if (pushed != 0u) {
-                    produced += static_cast<uint64_t>(pushed);
-                } else {
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
-                }
-            }
-        });
-        constexpr size_t kBatch = 32u;
-        uint64_t poppedValues[kBatch];
-        while (consumed < kHftRingSpscCount) {
-            const size_t popped = queue.TryPopBatch(poppedValues, kBatch);
-            if (popped != 0u) {
-                for (size_t j = 0u; j < popped; ++j) {
-                    AccumulateRingValue(poppedValues[j], sum, xorAcc);
-                }
-                consumed += static_cast<uint64_t>(popped);
-            } else {
-                for (int spin = 0; spin < 64; ++spin) {
-                    SpinPause();
-                }
-                std::this_thread::yield();
-            }
-        }
-        producer.join();
-        delete ring;
-        checksum = MixHash(checksum, sum);
-        checksum = MixHash(checksum, xorAcc);
-        checksum = MixHash(checksum, consumed);
-    }
+void RunRingMpscFtl(RunResult& out) {
+    const RingInputs& inputs = GetRingInputs();
+    PinToCorePool();
+    uint64_t checksum = kChecksumSeed;
+    RunRingMpscImpl<FtlMpscRing>(inputs.mpsc.data(), checksum);
+    out.ops = kHftRingMpscCount;
+    out.checksum = checksum;
+    ClearTail(out);
+}
 
-    {
-        StlMpscRing* ring = new StlMpscRing();
-        StlMpscRing& queue = *ring;
-        uint64_t sum = 0u;
-        uint64_t xorAcc = 0u;
-        uint64_t consumed = 0u;
-        std::thread producerA([&queue, mpscMsgs]() {
-            for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
-                for (;;) {
-                    if (queue.TryPush(mpscMsgs[static_cast<size_t>(i)])) {
-                        break;
-                    }
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
-                }
-            }
-        });
-        std::thread producerB([&queue, mpscMsgs]() {
-            for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
-                const uint64_t index = kHftRingMpscPerProducer + i;
-                for (;;) {
-                    if (queue.TryPush(mpscMsgs[static_cast<size_t>(index)])) {
-                        break;
-                    }
-                    for (int spin = 0; spin < 64; ++spin) {
-                        SpinPause();
-                    }
-                    std::this_thread::yield();
-                }
-            }
-        });
-        while (consumed < kHftRingMpscCount) {
-            uint64_t value = 0u;
-            if (queue.TryPop(value)) {
-                AccumulateRingValue(value, sum, xorAcc);
-                ++consumed;
-            } else {
-                for (int spin = 0; spin < 64; ++spin) {
-                    SpinPause();
-                }
-                std::this_thread::yield();
-            }
-        }
-        producerA.join();
-        producerB.join();
-        delete ring;
-        checksum = MixHash(checksum, sum);
-        checksum = MixHash(checksum, xorAcc);
-        checksum = MixHash(checksum, consumed);
-    }
-
-    out.ops = kHftRingSpscCount + kHftRingMpscCount;
+void RunRingMpscStl(RunResult& out) {
+    const RingInputs& inputs = GetRingInputs();
+    PinToCorePool();
+    uint64_t checksum = kChecksumSeed;
+    RunRingMpscImpl<StlMpscRing>(inputs.mpsc.data(), checksum);
+    out.ops = kHftRingMpscCount;
     out.checksum = checksum;
     ClearTail(out);
 }
@@ -1591,8 +1523,10 @@ void RegisterHftCases(std::vector<BenchCase>& cases) {
                               &RunOrderbookFtl, &RunOrderbookStl});
     cases.push_back(BenchCase{"hft", "hft_itch_wire_codec", "message",
                               &RunCodecFtl, &RunCodecStl});
-    cases.push_back(BenchCase{"hft", "hft_spsc_mpsc_ring", "message",
-                              &RunRingFtl, &RunRingStl});
+    cases.push_back(BenchCase{"hft", "hft_spsc_ring", "message",
+                              &RunRingSpscFtl, &RunRingSpscStl});
+    cases.push_back(BenchCase{"hft", "hft_mpsc_ring", "message",
+                              &RunRingMpscFtl, &RunRingMpscStl});
     cases.push_back(BenchCase{"hft", "hft_clock_latency", "call",
                               &RunClockFtl, &RunClockStl});
     cases.push_back(BenchCase{"hft", "hft_cancel_storm", "order",

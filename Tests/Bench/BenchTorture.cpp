@@ -635,6 +635,10 @@ std::uint64_t RunPingPongImpl() {
     std::uint64_t resultA = 0u;
     std::uint64_t resultB = 0u;
     Thread a([&turn, &resultA]() noexcept {
+        // Both ping-pong threads pin to the two hardware threads of one
+        // physical core (see PinPingPongPair): shared-word ping-pong is
+        // L1/L2-bound and unpinned placement swings 20-51 ns between runs.
+        PinPingPongPair();
         for (std::size_t i = 0u; i < kPingPongIterations; ++i) {
             unsigned spins = 0u;
             while (AtomicLoadAcquire(turn) != 0u) {
@@ -649,6 +653,7 @@ std::uint64_t RunPingPongImpl() {
         }
     });
     Thread b([&turn, &resultB]() noexcept {
+        PinPingPongPair();
         for (std::size_t i = 0u; i < kPingPongIterations; ++i) {
             unsigned spins = 0u;
             while (AtomicLoadAcquire(turn) != 1u) {

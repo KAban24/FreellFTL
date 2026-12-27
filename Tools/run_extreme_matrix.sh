@@ -119,7 +119,7 @@ run_phase_sanitize() {
     done
     echo "=== build TSan ==="
     (cd "$ROOT" && "$cxx" $FTL_FLAGS $STRICT -O1 -g -fno-omit-frame-pointer -fsanitize=thread -I. -DFTL_BENCH_SF=1 -DSF_SAFETY_LEVEL=SF_SAFETY_LEVEL_HARD $BENCH_SRC $SF_SRC -pthread -ldl -o "$OUT/bench_tsan")
-    for case_name in hft_spsc_mpsc_ring hl_sharded_sessions_ttl hl_rate_limiter_sliding torture_mutex_atomic_contention; do
+    for case_name in hft_spsc_ring hft_mpsc_ring hl_sharded_sessions_ttl hl_rate_limiter_sliding torture_mutex_atomic_contention; do
         echo "=== tsan smoke $case_name ==="
         TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
             "$OUT/bench_tsan" --trials 1 --allow-few-trials --case "$case_name" --quiet --mode TSAN
