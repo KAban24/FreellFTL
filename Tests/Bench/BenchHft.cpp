@@ -1218,7 +1218,7 @@ void RunRingSpscImpl(const uint64_t* msgs, uint64_t& checksum) {
     uint64_t sum = 0u;
     uint64_t xorAcc = 0u;
     uint64_t consumed = 0u;
-    std::thread producer([&queue, msgs]() noexcept {
+    std::thread producer([msgs]() noexcept {
         PinToCorePool();
         uint64_t produced = 0u;
         constexpr size_t kBatch = 32u;
@@ -1271,7 +1271,7 @@ void RunRingMpscImpl(const uint64_t* msgs, uint64_t& checksum) {
     uint64_t sum = 0u;
     uint64_t xorAcc = 0u;
     uint64_t consumed = 0u;
-    std::thread producerA([&queue, msgs]() noexcept {
+    std::thread producerA([msgs]() noexcept {
         PinToCorePool();
         for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
             for (;;) {
@@ -1285,7 +1285,7 @@ void RunRingMpscImpl(const uint64_t* msgs, uint64_t& checksum) {
             }
         }
     });
-    std::thread producerB([&queue, msgs]() noexcept {
+    std::thread producerB([msgs]() noexcept {
         PinToCorePool();
         for (uint64_t i = 0u; i < kHftRingMpscPerProducer; ++i) {
             const uint64_t index = kHftRingMpscPerProducer + i;
