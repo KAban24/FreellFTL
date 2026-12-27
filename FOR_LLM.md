@@ -1,6 +1,6 @@
 # FTL for AI agents (compact contract)
 
-FTL = **Freestanding Template Library** (C++20, beta v0.5.2-beta). Read this
+FTL = **Freestanding Template Library** (C++20, beta v0.6.1-beta). Read this
 first; do not re-derive APIs from memory. If something is not listed here,
 inspect the header before using it.
 
@@ -559,5 +559,8 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
   never add secret-dependent branches/early exits; wipe on failure/reset/dtors.
 - Benchmarks: one noisy host, same-process loopback for network; never present
   as hardware limits; include accepted/connected, RPS, p50/p99/p999, RSS, CPU.
-- Do not claim verified: Windows, macOS/BSD kqueue, Emscripten, lwIP, 32-bit,
+- Platform claims: Linux x86-64 runtime-verified. Windows x86-64 is
+  compile-verified only (MinGW-w64 cross-build, zero errors/warnings; runtime
+  tests Linux-only); MSVC is guarded and statically analyzed but not built.
+- Do not claim verified: macOS/BSD kqueue, Emscripten, lwIP, 32-bit,
   io_uring→epoll fallback branch, kernel `insmod`, external crypto audit.

@@ -1,16 +1,16 @@
-# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.0)
+# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.1)
 
 [![CI](https://github.com/KAban24/FTL/actions/workflows/ci.yml/badge.svg)](https://github.com/KAban24/FTL/actions/workflows/ci.yml)
 [![Docs — GitHub Pages](https://img.shields.io/badge/docs-GitHub%20Pages-9ccc65?style=flat-square)](https://kaban24.github.io/FTL/)
 [![License — Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square)](#)
-[![Beta](https://img.shields.io/badge/status-beta%20v0.6.0--beta-orange?style=flat-square)](#status-and-limitations)
+[![Beta](https://img.shields.io/badge/status-beta%20v0.6.1--beta-orange?style=flat-square)](#status-and-limitations)
 
 **Documentation: [kaban24.github.io/FTL](https://kaban24.github.io/FTL/)** — 92-page bilingual EN/RU manual (API, benchmarks, 3D lab, roadmap, community, Telegram DM [@kaban2402](https://t.me/kaban2402)).
 
 **C++20 low-level runtime, safety framework, highload networking and engine tooling — without STL, CRT, exceptions, RTTI or virtual dispatch in library and application code.**
 
-`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.0-beta** · Linux x86-64 usermode verified
+`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.1-beta** · Linux x86-64 usermode verified · Windows x86-64 (MinGW-w64) compile-verified
 
 FTL is a self-contained C++20 library for systems, network services, real-time/embedded and engine-adjacent code. It has **two release paths**:
 
@@ -728,6 +728,13 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`
 
 ---
 
+## v0.6.1-beta updates
+
+- Completed Windows portability: MinGW-w64 cross-build is clean (zero errors and warnings across all targets). Runtime tests remain Linux-only; the Windows result is compile-verified, not runtime-verified.
+- MSVC paths are guarded (`/EHs-c-`, `/GR-`, `__fastfail` trap, builtin integer fallbacks, dllimport guards for the static CRT) and statically analyzed, but not yet compiled or tested on an MSVC host.
+- Windows hardening details: `_WIN32` errno/syscall tables, reactor backend stubs for non-Linux, shared atomic load/store helpers, `ws2_32` link on MinGW, project-wide `-fno-exceptions -fno-rtti` in CMake, and fork-free child-process re-exec in platform tests for MinGW.
+- Benchmark suite stabilization: CPU topology pinning with SMT sibling pairs, RAII affinity restore per case, ring benchmark split into SPSC and MPSC variants (34 cases), median and min statistics.
+
 ## v0.6.0-beta updates
 
 - Fixed Windows/MinGW/MSVC compile issues: added `_WIN32` `ftl::sys::Errno()` in `sys.hpp`, guarded `Yield` and `RemoveDirectory` macro collisions, added `<stdio.h>` for `SEEK_*` in `filesystem.cpp`, and replaced raw `FARPROC` function casts with `memcpy` in `os/system.cpp` and `nt.cpp`.
@@ -736,7 +743,7 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`
 
 ## Status and limitations
 
-Beta v0.6.0-beta (**FreellFTL** — Free Low-Level Freestanding Template Library). Verified on Linux x86-64 usermode with GCC 16.2 and Clang 23.1; CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices.
+Beta v0.6.1-beta (**FreellFTL** — Free Low-Level Freestanding Template Library). Verified on Linux x86-64 usermode with GCC 16.2 and Clang 23.1; CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices. Windows x86-64 is compile-verified through a MinGW-w64 cross-build; runtime tests are Linux-only and the MSVC path is guarded but not yet built.
 
 - Core/SF split: `ftl.hpp` (`ftl_core`) is zero-STL/CRT raw C++20; `ftl_sf.hpp` (`ftl`) adds optional checked containers, contracts, and soft containment.
 - Platform coverage: runtime tests run on Linux x86-64; cross-platform and kernel targets are compile/syntax-guarded via `Tools/platform_matrix.sh` and `osdev/`.
