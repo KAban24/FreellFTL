@@ -124,3 +124,38 @@ using f64 = double;
 inline constexpr usize kInvalidIndex = static_cast<usize>(~static_cast<usize>(0));
 
 } // namespace ftl
+
+// Member offset without <cstddef>; MSVC lacks __builtin_offsetof.
+#if defined(__GNUC__) || defined(__clang__)
+#  define FTL_OFFSETOF(Type, Member) __builtin_offsetof(Type, Member)
+#else
+#  include <cstddef>
+#  define FTL_OFFSETOF(Type, Member) offsetof(Type, Member)
+#endif
+
+// SF-layer shorthand names. The SF code refers to these unqualified from
+// nested ftl::sf namespaces, and core/crypto.hpp re-exports them qualified
+// as ::ftl::sf::NAME, so the aliases must exist as members of ftl::sf.
+namespace ftl::sf {
+using u8 = ftl::Uint8;
+using u16 = ftl::Uint16;
+using u32 = ftl::Uint32;
+using u64 = ftl::Uint64;
+using i8 = ftl::Int8;
+using i16 = ftl::Int16;
+using i32 = ftl::Int32;
+using i64 = ftl::Int64;
+using usize = ftl::Size;
+using isize = ftl::PtrDiff;
+using uptr = ftl::UintPtr;
+using iptr = ftl::IntPtr;
+using f32 = float;
+using f64 = double;
+using Byte = ftl::Byte;
+inline constexpr usize kInvalidIndex =
+    static_cast<usize>(~static_cast<usize>(0));
+static_assert(sizeof(u16) == 2, "u16 must be 2 bytes");
+static_assert(sizeof(u32) == 4, "u32 must be 4 bytes");
+static_assert(sizeof(u64) == 8, "u64 must be 8 bytes");
+static_assert(sizeof(usize) == sizeof(uptr), "usize must match pointer width");
+} // namespace ftl::sf

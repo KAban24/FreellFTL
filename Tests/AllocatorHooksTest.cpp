@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(_WIN32)
+#  include <malloc.h>
+#endif
 
 using namespace ftl;
 
@@ -14,7 +17,11 @@ Size gCommitBytes = 0;
 
 void* Reserve(Size bytes) {
     const Size rounded = (bytes + 4095) & ~Size(4095);
+#if defined(_WIN32)
+    return _aligned_malloc(rounded, 4096);
+#else
     return std::aligned_alloc(4096, rounded);
+#endif
 }
 
 bool Commit(void*, Size bytes) {
@@ -27,7 +34,11 @@ void Decommit(void*, Size bytes) {
 }
 
 void Release(void* pointer, Size) {
+#if defined(_WIN32)
+    _aligned_free(pointer);
+#else
     std::free(pointer);
+#endif
 }
 
 Size PageSize() {

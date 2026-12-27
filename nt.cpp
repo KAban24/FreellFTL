@@ -1834,7 +1834,7 @@ Uint64 CurrentProcessId() noexcept {
 #endif
 }
 
-#pragma push_macro("Yield")
+// winbase.h `Yield()` macro must not shadow this definition.
 #undef Yield
 void Yield() noexcept {
 #if FTL_NT_LINUX

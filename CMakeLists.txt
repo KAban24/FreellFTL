@@ -5,6 +5,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Project-wide ABI rule: no exceptions, no RTTI. Applied globally so every
+# consumer compiles without EH frames; on MinGW x64 this also avoids SJLJ
+# unwind stub references (its libgcc ships SEH symbols only).
+add_compile_options(
+    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-fno-exceptions>
+    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-fno-rtti>
+    $<$<CXX_COMPILER_ID:MSVC>:/EHs-c->
+    $<$<CXX_COMPILER_ID:MSVC>:/GR->
+)
+
 set(SF_SAFETY_LEVEL "AUTO" CACHE STRING "SF safety level: AUTO (Debug=HARD, Release=MEDIUM), LIGHT, MEDIUM or HARD")
 set_property(CACHE SF_SAFETY_LEVEL PROPERTY STRINGS AUTO LIGHT MEDIUM HARD)
 
@@ -101,7 +111,7 @@ add_library(ftl_core STATIC
 target_include_directories(ftl_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ftl_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
-    target_link_libraries(ftl_core PUBLIC synchronization bcrypt)
+    target_link_libraries(ftl_core PUBLIC synchronization bcrypt ws2_32)
 endif()
 ftl_apply_strict_options(ftl_core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

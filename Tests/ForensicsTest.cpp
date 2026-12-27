@@ -22,12 +22,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <pthread.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include "PlatformTestSupport.hpp"
+#  if defined(__MINGW32__) || defined(__MINGW64__)
+#    include <pthread.h>
+#    include <sched.h>
+#  endif
+#else
+#  include <pthread.h>
+#  include <sched.h>
+#  include <signal.h>
+#  include <sys/resource.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 namespace {
 
@@ -711,6 +719,66 @@ struct ChildResult {
     std::size_t length;
 };
 
+// The child traps on the out-of-bounds vector access; diagnostics are routed
+// through ChildPipeSink into the pipe. On Windows the child re-runs the exe
+// and stderr is the pipe, so gChildPipeFd is the stderr descriptor.
+void ForensicsChildBody() noexcept {
+#if defined(_WIN32)
+    gChildPipeFd = 2;
+#endif
+    ftl::sf::contract::ResetContractHooks();
+    ftl::sf::contract::SetContractSink(&ChildPipeSink, nullptr);
+    ftl::sf::diag::SetEnabled(false);
+    ftl::sf::Vector<int> vector;
+    if (vector.push_back(1)) {
+        int& sink = vector[5];
+        sink = 9;
+    }
+    ::_exit(0);
+}
+
+#if defined(_WIN32)
+
+ChildResult RunDefaultFailFastChild() {
+    ChildResult result{};
+    ftl::sf::forensics::Reset();
+    ftl_test_child::ChildHandle handle =
+        ftl_test_child::Spawn(&ForensicsChildBody);
+    if (handle.process == nullptr) {
+        CHECK_MSG(false, "child launch failed");
+        return result;
+    }
+    char chunk[512];
+    for (;;) {
+        const int count = ::_read(handle.readFd, chunk,
+                                  static_cast<unsigned>(sizeof(chunk)));
+        if (count > 0) {
+            const std::size_t step = static_cast<std::size_t>(count);
+            const std::size_t room = sizeof(result.output) - 1 - result.length;
+            const std::size_t copy = step < room ? step : room;
+            if (copy > 0) {
+                std::memcpy(result.output + result.length, chunk, copy);
+                result.length += copy;
+            }
+            result.output[result.length] = '\0';
+        } else if (count == 0) {
+            break;
+        } else if (errno != EINTR) {
+            break;
+        }
+    }
+    const ftl_test_child::ExitStatus status =
+        ftl_test_child::Wait(handle, 5000);
+    result.signaled = status.crashed || status.timedOut;
+    result.termSignal =
+        status.crashed ? 4 : (status.timedOut ? 14 : 0); // SIGILL/SIGALRM markers
+    result.exited = status.exited;
+    result.exitCode = status.exited ? status.exitCode : -1;
+    return result;
+}
+
+#else
+
 ChildResult RunDefaultFailFastChild() {
     ChildResult result{};
     int pipeEnds[2] = {-1, -1};
@@ -731,15 +799,7 @@ ChildResult RunDefaultFailFastChild() {
         (void)::setrlimit(RLIMIT_CORE, &coreLimit);
         ::close(pipeEnds[0]);
         gChildPipeFd = pipeEnds[1];
-        ftl::sf::contract::ResetContractHooks();
-        ftl::sf::contract::SetContractSink(&ChildPipeSink, nullptr);
-        ftl::sf::diag::SetEnabled(false);
-        ftl::sf::Vector<int> vector;
-        if (vector.push_back(1)) {
-            int& sink = vector[5];
-            sink = 9;
-        }
-        ::_exit(0);
+        ForensicsChildBody();
     }
     ::close(pipeEnds[1]);
     char chunk[512];
@@ -771,6 +831,8 @@ ChildResult RunDefaultFailFastChild() {
     result.exitCode = result.exited ? WEXITSTATUS(status) : -1;
     return result;
 }
+
+#endif
 
 void TestDefaultFailFast() {
     const ChildResult child = RunDefaultFailFastChild();
@@ -885,7 +947,13 @@ void TestReleaseContainment() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc >= 3 && std::strcmp(argv[1], "--ftl-child") == 0) {
+        ftl_test_child::RunEntry(argv[2]);
+        return 0;
+    }
+#endif
 #ifndef NDEBUG
     TestShadowTrackerCapacity();
     TestMultiThreadRecording();

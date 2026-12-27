@@ -9,7 +9,28 @@
 #include <cstring>
 #include <thread>
 #include <type_traits>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include <io.h>
+#  include <fcntl.h>
+#  if defined(__MINGW32__) || defined(__MINGW64__)
+#    include <unistd.h> // Provides read/write/close on MinGW.
+#  endif
+// Windows CRT: _pipe. Expose the POSIX name the test bodies use.
+inline int pipe(int fds[2]) noexcept {
+    return ::_pipe(fds, 4096, _O_BINARY);
+}
+#  if !defined(__MINGW32__) && !defined(__MINGW64__)
+inline int read(int fd, void* buffer, unsigned count) noexcept {
+    return ::_read(fd, buffer, count);
+}
+inline int write(int fd, const void* buffer, unsigned count) noexcept {
+    return ::_write(fd, buffer, count);
+}
+inline int close(int fd) noexcept { return ::_close(fd); }
+#  endif
+#else
+#  include <unistd.h>
+#endif
 
 using namespace ftl::sf;
 using namespace ftl::sf::net;

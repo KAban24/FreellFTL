@@ -17,9 +17,16 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <pthread.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include "PlatformTestSupport.hpp"
+#  if defined(__MINGW32__) || defined(__MINGW64__)
+#    include <pthread.h>
+#  endif
+#else
+#  include <pthread.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 FTL_STATIC_REQUIRE(sizeof(int) >= 2, "CONT-STATIC-01",
                    "int must be at least 2 bytes",
@@ -145,6 +152,47 @@ struct ChildResult {
     char output[kCaptureSize] = {};
 };
 
+#if defined(_WIN32)
+
+void ReadAllInto(int fileDescriptor, ChildResult& result) noexcept {
+    ftl_test_child::ReadAll(fileDescriptor, result.output,
+                            static_cast<unsigned>(kCaptureSize),
+                            &result.length);
+}
+
+template <typename Function>
+ChildResult RunChild(Function function) noexcept {
+    ChildResult result;
+    ftl_test_child::ChildHandle handle =
+        ftl_test_child::Spawn(reinterpret_cast<const void*>(function));
+    if (handle.process == nullptr) {
+        ++gFailures;
+        std::fprintf(stderr, "FAIL: child launch failed\n");
+        return result;
+    }
+    ReadAllInto(handle.readFd, result);
+    const ftl_test_child::ExitStatus status =
+        ftl_test_child::Wait(handle, 5000);
+    result.rawStatus = status.exitCode;
+    if (status.timedOut) {
+        result.signaled = true;
+        result.termSignal = 14; // SIGALRM-equivalent timeout marker
+        result.exited = false;
+        result.exitCode = -1;
+    } else if (status.crashed) {
+        result.signaled = true;
+        result.termSignal = 4; // SIGILL-equivalent trap marker
+        result.exited = false;
+        result.exitCode = -1;
+    } else {
+        result.exited = status.exited;
+        result.exitCode = status.exitCode;
+    }
+    return result;
+}
+
+#else
+
 void ReadAllInto(int fileDescriptor, ChildResult& result) noexcept {
     for (;;) {
         char chunk[512];
@@ -209,6 +257,8 @@ ChildResult RunChild(Function function) noexcept {
     result.exitCode = result.exited ? WEXITSTATUS(status) : -1;
     return result;
 }
+
+#endif
 
 // ---------------------------------------------------------------------------
 // Policy matrix / Матрица политики.
@@ -1307,7 +1357,13 @@ void TestConcurrentHookConfiguration() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc >= 3 && std::strcmp(argv[1], "--ftl-child") == 0) {
+        ftl_test_child::RunEntry(argv[2]);
+        return 0;
+    }
+#endif
     TestPolicyMatrix();
     TestStaticWarnQuiet();
     TestConditionEvaluation();

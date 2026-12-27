@@ -208,12 +208,7 @@ inline constexpr ReactorError MapErrno(int code) noexcept {
     if (code == ftl::sys::EINTR) {
         return ReactorError::Interrupted;
     }
-    #if !defined(_WIN32)
     if (code == ftl::sys::EAGAIN || code == ftl::sys::EWOULDBLOCK) {
-#else
-    if (code == ftl::sys::EAGAIN) {
-#else
-    if (code == ftl::sys::EAGAIN) {
         return ReactorError::WouldBlock;
     }
     if (code == ftl::sys::EINVAL) {
@@ -234,13 +229,7 @@ inline constexpr ReactorError MapErrno(int code) noexcept {
     if (code == ftl::sys::EPERM || code == ftl::sys::EACCES) {
         return ReactorError::PermissionDenied;
     }
-    #if !defined(_WIN32)
     if (code == ftl::sys::ENOSYS || code == ftl::sys::EOPNOTSUPP) {
-#else
-    if (code == ftl::sys::ENOSYS) {
-#else
-    if (code == ftl::sys::ENOSYS) {
-#endif
         return ReactorError::NotSupported;
     }
     if (code == ftl::sys::ETIMEDOUT || code == 62) {
@@ -250,14 +239,7 @@ inline constexpr ReactorError MapErrno(int code) noexcept {
         return ReactorError::BrokenPipe;
     }
     if (code == ftl::sys::EBUSY || code == ftl::sys::EMFILE ||
-#if !defined(_WIN32)
         code == ftl::sys::ENFILE) {
-#else
-        code == ftl::sys::EMFILE) {
-#endif
-#else
-        code == ftl::sys::EMFILE) {
-#endif
         return ReactorError::Busy;
     }
     if (code == ftl::sys::EOVERFLOW) {
@@ -271,6 +253,26 @@ inline constexpr ReactorError RawError(long result) noexcept {
         return ReactorError::None;
     }
     return MapErrno(static_cast<int>(-result));
+}
+
+// Ring index accessors for the io_uring backend. WaitCompletion calls them
+// outside the raw-Linux guard, and MSVC provides no __atomic builtins; the
+// volatile fallback is ordering-correct on x64 Windows through TSO, and the
+// Windows io_uring path is inactive at runtime anyway.
+inline u32 LoadU32Acquire(const u32* address) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(address, __ATOMIC_ACQUIRE);
+#else
+    return *static_cast<const volatile u32*>(address);
+#endif
+}
+
+inline void StoreU32Release(u32* address, u32 value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(address, value, __ATOMIC_RELEASE);
+#else
+    *static_cast<volatile u32*>(address) = value;
+#endif
 }
 
 inline ReactorError Inactive(ReactorError lastError) noexcept {
@@ -349,11 +351,7 @@ public:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             if (r < 0) {
@@ -379,11 +377,7 @@ public:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             return MapErrno(static_cast<int>(-r));
@@ -1016,11 +1010,15 @@ public:
         if (fd < 0) {
             return ReactorError::InvalidArgument;
         }
+#if FTL_REACTOR_RAW_LINUX
         RawEvent native{};
         native.Events = InterestToEpoll(interest);
         native.Data = token.UserData;
         return reactor_detail::RawError(
             EpollCtl(kEpollCtlAdd, fd, &native));
+#else
+        return ReactorError::NotSupported;
+#endif
     }
 
     ReactorError Modify(ReactorFd fd, Interest interest, ReactorToken token) noexcept {
@@ -1033,11 +1031,15 @@ public:
         if (fd < 0) {
             return ReactorError::InvalidArgument;
         }
+#if FTL_REACTOR_RAW_LINUX
         RawEvent native{};
         native.Events = InterestToEpoll(interest);
         native.Data = token.UserData;
         return reactor_detail::RawError(
             EpollCtl(kEpollCtlMod, fd, &native));
+#else
+        return ReactorError::NotSupported;
+#endif
     }
 
     ReactorError Remove(ReactorFd fd) noexcept {
@@ -1050,8 +1052,12 @@ public:
         if (fd < 0) {
             return ReactorError::InvalidArgument;
         }
+#if FTL_REACTOR_RAW_LINUX
         return reactor_detail::RawError(
             EpollCtl(kEpollCtlDel, fd, nullptr));
+#else
+        return ReactorError::NotSupported;
+#endif
     }
 
     Result<ReadyEvents> Wait(ftl::span<Event> out, i32 timeoutMs) noexcept {
@@ -1066,6 +1072,7 @@ public:
         if (out.empty()) {
             return reactor_detail::MakeWaitError(ReactorError::InvalidArgument);
         }
+#if FTL_REACTOR_RAW_LINUX
         RawEvent scratch[kWaitBatch];
         const usize limit = out.size() < kWaitBatch ? out.size() : kWaitBatch;
         const long result = EpollWait(EpollFd_, scratch,
@@ -1096,6 +1103,10 @@ public:
             (void)DrainWake();
         }
         return Result<ReadyEvents>(static_cast<ReadyEvents&&>(ready));
+#else
+        (void)out;
+        return reactor_detail::MakeWaitError(ReactorError::NotSupported);
+#endif
     }
 
     ReactorError Wake() noexcept {
@@ -1249,11 +1260,7 @@ private:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             if (r < 0) {
@@ -1276,11 +1283,7 @@ private:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             if (r < 0) {
@@ -1768,8 +1771,8 @@ public:
         SqeMapSize_ = sqesSize;
         BindPointers(params);
         ExtArg_ = (params.Features & reactor_detail::kIoringFeatureExtArg) != 0;
-        SqTailLocal_ = __atomic_load_n(SqTailPtr_, __ATOMIC_ACQUIRE);
-        CqHeadLocal_ = __atomic_load_n(CqHeadPtr_, __ATOMIC_ACQUIRE);
+        SqTailLocal_ = reactor_detail::LoadU32Acquire(SqTailPtr_);
+        CqHeadLocal_ = reactor_detail::LoadU32Acquire(CqHeadPtr_);
         const long wakeFd = ftl::sys::RawSyscall(
             reactor_detail::kSysEventfd2Arch, 0,
             reactor_detail::kEfdNonblock | reactor_detail::kEfdCloexec);
@@ -2028,11 +2031,7 @@ public:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             if (r < 0) {
@@ -2193,14 +2192,14 @@ public:
             }
             for (;;) {
                 const u32 tail =
-                    __atomic_load_n(CqTailPtr_, __ATOMIC_ACQUIRE);
+                    reactor_detail::LoadU32Acquire(CqTailPtr_);
                 if (CqHeadLocal_ == tail) {
                     break;
                 }
                 const reactor_detail::IoUringCqeAbi cqe =
                     Cqes_[CqHeadLocal_ & CqRingMask_];
                 ++CqHeadLocal_;
-                __atomic_store_n(CqHeadPtr_, CqHeadLocal_, __ATOMIC_RELEASE);
+                reactor_detail::StoreU32Release(CqHeadPtr_, CqHeadLocal_);
                 if ((cqe.UserData & kInternalTag) != 0) {
                     if (cqe.UserData == kWakeUserData) {
                         (void)DrainWakeFd();
@@ -2385,7 +2384,7 @@ private:
         CqHeadPtr_ = RingPtr<u32>(CqPtr_, params.CqOff.Head);
         CqTailPtr_ = RingPtr<u32>(CqPtr_, params.CqOff.Tail);
         CqRingMask_ = *RingPtr<u32>(CqPtr_, params.CqOff.RingMask);
-        CqHeadLocal_ = __atomic_load_n(CqHeadPtr_, __ATOMIC_ACQUIRE);
+        CqHeadLocal_ = reactor_detail::LoadU32Acquire(CqHeadPtr_);
         Cqes_ = RingPtr<reactor_detail::IoUringCqeAbi>(CqPtr_, params.CqOff.Cqes);
         Sqes_ = reinterpret_cast<reactor_detail::IoUringSqeAbi*>(SqePtr_);
     }
@@ -2437,13 +2436,13 @@ private:
     }
 
     ReactorError PushSqe(reactor_detail::IoUringSqeAbi** outSqe) noexcept {
-        if (SqTailLocal_ - __atomic_load_n(SqHeadPtr_, __ATOMIC_ACQUIRE) >=
+        if (SqTailLocal_ - reactor_detail::LoadU32Acquire(SqHeadPtr_) >=
             *SqEntriesPtr_) {
             const ReactorError flushError = FlushSq();
             if (flushError != ReactorError::None) {
                 return flushError;
             }
-            if (SqTailLocal_ - __atomic_load_n(SqHeadPtr_, __ATOMIC_ACQUIRE) >=
+            if (SqTailLocal_ - reactor_detail::LoadU32Acquire(SqHeadPtr_) >=
                 *SqEntriesPtr_) {
                 return ReactorError::Busy;
             }
@@ -2457,7 +2456,7 @@ private:
         SqArrayPtr_[index] = index;
         ++SqTailLocal_;
         ++SqUnsubmitted_;
-        __atomic_store_n(SqTailPtr_, SqTailLocal_, __ATOMIC_RELEASE);
+        reactor_detail::StoreU32Release(SqTailPtr_, SqTailLocal_);
         *outSqe = sqe;
         return ReactorError::None;
     }
@@ -2525,11 +2524,7 @@ private:
             if (r == -ftl::sys::EINTR) {
                 continue;
             }
-            #if !defined(_WIN32)
             if (r == -ftl::sys::EAGAIN || r == -ftl::sys::EWOULDBLOCK) {
-#else
-            if (r == -ftl::sys::EAGAIN) {
-#endif
                 return ReactorError::None;
             }
             if (r < 0) {
@@ -2546,14 +2541,14 @@ private:
             if (ready->Count >= out.size() || RearmCount_ >= Capacity) {
                 break;
             }
-            const u32 tail = __atomic_load_n(CqTailPtr_, __ATOMIC_ACQUIRE);
+            const u32 tail = reactor_detail::LoadU32Acquire(CqTailPtr_);
             if (CqHeadLocal_ == tail) {
                 break;
             }
             const reactor_detail::IoUringCqeAbi cqe =
                 Cqes_[CqHeadLocal_ & CqRingMask_];
             ++CqHeadLocal_;
-            __atomic_store_n(CqHeadPtr_, CqHeadLocal_, __ATOMIC_RELEASE);
+            reactor_detail::StoreU32Release(CqHeadPtr_, CqHeadLocal_);
             if ((cqe.UserData & kInternalTag) != 0) {
                 if (cqe.UserData == kWakeUserData) {
                     (void)DrainWakeFd();
@@ -2687,6 +2682,38 @@ private:
             return reactor_detail::MapErrno(sysError);
         }
     }
+#else
+    // Non-Linux stubs keep the public API above compilable: the io_uring path
+    // is inactive on this platform (Init falls back or fails), so these are
+    // never reached at runtime here.
+    void ResetRing() noexcept {}
+    ReactorError PushSqe(reactor_detail::IoUringSqeAbi** outSqe) noexcept {
+        (void)outSqe;
+        return ReactorError::NotSupported;
+    }
+    ReactorError FlushSq() noexcept { return ReactorError::NotSupported; }
+    ReactorError QueuePollAdd(ReactorFd fd, u32 mask, u64 userData) noexcept {
+        (void)fd;
+        (void)mask;
+        (void)userData;
+        return ReactorError::NotSupported;
+    }
+    ReactorError QueuePollRemove(u64 userData) noexcept {
+        (void)userData;
+        return ReactorError::NotSupported;
+    }
+    ReactorError DrainWakeFd() noexcept { return ReactorError::NotSupported; }
+    ReactorError ProcessCompletions(ftl::span<Event> out, ReadyEvents* ready,
+                                    bool* woke) noexcept {
+        (void)out;
+        (void)ready;
+        (void)woke;
+        return ReactorError::NotSupported;
+    }
+    ReactorError WaitRingOnce(i32 timeoutMs) noexcept {
+        (void)timeoutMs;
+        return ReactorError::NotSupported;
+    }
 #endif
 
     ReactorError RearmPendingPolls() noexcept {
@@ -2755,6 +2782,30 @@ private:
     usize DirectCount_ = 0;
     u32 NextGeneration_ = 1;
 #if FTL_REACTOR_RAW_LINUX
+    int RingFd_ = -1;
+    int WakeFd_ = -1;
+    void* SqPtr_ = nullptr;
+    void* CqPtr_ = nullptr;
+    void* SqePtr_ = nullptr;
+    usize SqMapSize_ = 0;
+    usize CqMapSize_ = 0;
+    usize SqeMapSize_ = 0;
+    u32* SqHeadPtr_ = nullptr;
+    u32* SqTailPtr_ = nullptr;
+    u32* SqRingMask_ = nullptr;
+    u32* SqEntriesPtr_ = nullptr;
+    u32* SqArrayPtr_ = nullptr;
+    u32* CqHeadPtr_ = nullptr;
+    u32* CqTailPtr_ = nullptr;
+    u32 CqRingMask_ = 0;
+    reactor_detail::IoUringCqeAbi* Cqes_ = nullptr;
+    reactor_detail::IoUringSqeAbi* Sqes_ = nullptr;
+    u32 SqTailLocal_ = 0;
+    u32 SqUnsubmitted_ = 0;
+    u32 CqHeadLocal_ = 0;
+    bool ExtArg_ = false;
+#else
+    // Non-Linux member stubs mirroring the raw-Linux io_uring state.
     int RingFd_ = -1;
     int WakeFd_ = -1;
     void* SqPtr_ = nullptr;

@@ -10,9 +10,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include "PlatformTestSupport.hpp"
+#else
+#  include <sys/resource.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 using namespace ftl::sf;
 
@@ -289,6 +293,39 @@ struct ChildOutput {
     char text[8192] = {};
 };
 
+#if defined(_WIN32)
+
+[[maybe_unused]] void ReadAllInto(int fileDescriptor,
+                                  ChildOutput& output) noexcept {
+    ftl_test_child::ReadAll(fileDescriptor, output.text,
+                            static_cast<unsigned>(sizeof(output.text)),
+                            &output.length);
+}
+
+template <typename Function>
+ChildOutput RunChild(Function function) noexcept {
+    ChildOutput output;
+    ftl_test_child::ChildHandle handle =
+        ftl_test_child::Spawn(reinterpret_cast<const void*>(function));
+    if (handle.process == nullptr) {
+        std::fprintf(stderr, "FAIL: child launch failed\n");
+        return output;
+    }
+    ReadAllInto(handle.readFd, output);
+    const ftl_test_child::ExitStatus status =
+        ftl_test_child::Wait(handle, 5000);
+    if (status.crashed || status.timedOut) {
+        output.signaled = true;
+        output.termSignal = status.crashed ? 4 : 14;
+    } else {
+        output.exited = status.exited;
+        output.exitCode = status.exitCode;
+    }
+    return output;
+}
+
+#else
+
 [[maybe_unused]] void ReadAllInto(int fileDescriptor, ChildOutput& output) noexcept {
     for (;;) {
         char chunk[512];
@@ -351,6 +388,8 @@ ChildOutput RunChild(Function function) noexcept {
     output.exitCode = output.exited ? WEXITSTATUS(status) : -1;
     return output;
 }
+
+#endif
 
 [[maybe_unused]] void CheckContractText(const char* text, const char* en, const char* ru) noexcept {
     CHECK(Contains(text, "[FTL-CONT-"));
@@ -576,7 +615,13 @@ void TestBannerReentrantSinkSwap() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc >= 3 && std::strcmp(argv[1], "--ftl-child") == 0) {
+        ftl_test_child::RunEntry(argv[2]);
+        return 0;
+    }
+#endif
     TestTypesAndPolicy();
     TestDiagnostics();
     TestClock();

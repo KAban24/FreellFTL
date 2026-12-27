@@ -6,13 +6,6 @@
 #include <signal.h>
 #include <limits.h>
 #if defined(_WIN32)
-#  include <stdlib.h>
-#  ifndef PATH_MAX
-#    define PATH_MAX _MAX_PATH
-#  endif
-#endif
-#if defined(_WIN32)
-#  include <stdlib.h>
 #  ifndef PATH_MAX
 #    define PATH_MAX _MAX_PATH
 #  endif
@@ -436,7 +429,7 @@ ResolveStatus ResolveStaticPath(const ServerContext& context, const char* target
     }
     ftl::sys::Errno() = 0;
     char resolved[PATH_MAX];
-    #if defined(_WIN32)
+#if defined(_WIN32)
     if (_fullpath(resolved, candidate, PATH_MAX) == nullptr) {
         if (ftl::sys::Errno() == ftl::sys::EACCES ||
             ftl::sys::Errno() == ftl::sys::EPERM) {
@@ -447,6 +440,18 @@ ResolveStatus ResolveStaticPath(const ServerContext& context, const char* target
         }
         return ResolveStatus::NotFound;
     }
+#else
+    if (::realpath(candidate, resolved) == nullptr) {
+        if (ftl::sys::Errno() == ftl::sys::EACCES ||
+            ftl::sys::Errno() == ftl::sys::EPERM) {
+            return ResolveStatus::Forbidden;
+        }
+        if (ftl::sys::Errno() == ftl::sys::ENAMETOOLONG) {
+            return ResolveStatus::BadRequest;
+        }
+        return ResolveStatus::NotFound;
+    }
+#endif
     if (!IsContainedPath(context.Root, resolved)) {
         return ResolveStatus::Forbidden;
     }
@@ -470,10 +475,15 @@ ResolveStatus ResolveStaticPath(const ServerContext& context, const char* target
         }
         ftl::sys::Errno() = 0;
         char indexResolved[PATH_MAX];
-        #if defined(_WIN32)
+#if defined(_WIN32)
         if (_fullpath(indexResolved, indexCandidate, PATH_MAX) == nullptr) {
             return ResolveStatus::NotFound;
         }
+#else
+        if (::realpath(indexCandidate, indexResolved) == nullptr) {
+            return ResolveStatus::NotFound;
+        }
+#endif
         if (!IsContainedPath(context.Root, indexResolved)) {
             return ResolveStatus::Forbidden;
         }
@@ -1643,11 +1653,17 @@ int main(int argc, char** argv) {
     static ServerContext context{};
     char canonicalRoot[PATH_MAX];
     ftl::sys::Errno() = 0;
-    #if defined(_WIN32)
+#if defined(_WIN32)
     if (_fullpath(canonicalRoot, rootInput, PATH_MAX) == nullptr) {
         ftl::print("error", "cannot resolve root", rootInput);
         return 1;
     }
+#else
+    if (::realpath(rootInput, canonicalRoot) == nullptr) {
+        ftl::print("error", "cannot resolve root", rootInput);
+        return 1;
+    }
+#endif
     FileStat rootStat{};
     if (ftl::fs::Stat(canonicalRoot, &rootStat) != Error::None ||
         !rootStat.IsDirectory) {

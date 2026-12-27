@@ -20,12 +20,20 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <pthread.h>
-#include <sched.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#  include "PlatformTestSupport.hpp"
+#  if defined(__MINGW32__) || defined(__MINGW64__)
+#    include <pthread.h>
+#    include <sched.h>
+#  endif
+#else
+#  include <pthread.h>
+#  include <sched.h>
+#  include <sys/mman.h>
+#  include <sys/resource.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 struct BigMove {
     static int MoveCalls;
@@ -241,20 +249,25 @@ void* HookReserve(ftl::Size bytes) noexcept {
     if (gFailAlloc.load(std::memory_order_relaxed) != 0) {
         return nullptr;
     }
+#if defined(_WIN32)
+    return ::VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT,
+                          PAGE_READWRITE);
+#else
     int flags = MAP_PRIVATE;
-#if defined(MAP_ANONYMOUS)
+#  if defined(MAP_ANONYMOUS)
     flags |= MAP_ANONYMOUS;
-#elif defined(MAP_ANON)
+#  elif defined(MAP_ANON)
     flags |= MAP_ANON;
-#endif
-#if defined(MAP_NORESERVE)
+#  endif
+#  if defined(MAP_NORESERVE)
     flags |= MAP_NORESERVE;
-#endif
+#  endif
     void* pointer = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (pointer == MAP_FAILED) {
         return nullptr;
     }
     return pointer;
+#endif
 }
 
 bool HookCommit(void*, ftl::Size) noexcept {
@@ -273,13 +286,26 @@ void HookRelease(void* pointer, ftl::Size bytes) noexcept {
                 ftl::sf::FreeBytes(reentrant);
             }
         }
+#if defined(_WIN32)
+        (void)bytes;
+        ::VirtualFree(pointer, 0, MEM_RELEASE);
+#else
         munmap(pointer, bytes);
+#endif
     }
 }
 
 ftl::Size HookPageSize() noexcept {
+#if defined(_WIN32)
+    SYSTEM_INFO systemInfo{};
+    ::GetSystemInfo(&systemInfo);
+    return systemInfo.dwPageSize != 0
+               ? static_cast<ftl::Size>(systemInfo.dwPageSize)
+               : static_cast<ftl::Size>(4096);
+#else
     const long page = sysconf(_SC_PAGESIZE);
     return page > 0 ? static_cast<ftl::Size>(page) : static_cast<ftl::Size>(4096);
+#endif
 }
 
 void HookWrite(const char*, ftl::Size) noexcept {}
@@ -1446,6 +1472,43 @@ struct ChildOutput {
     char text[8192] = {};
 };
 
+#if defined(_WIN32)
+
+[[maybe_unused]] void ReadAllInto(int fileDescriptor,
+                                  ChildOutput& output) noexcept {
+    ftl_test_child::ReadAll(fileDescriptor, output.text,
+                            static_cast<unsigned>(sizeof(output.text)),
+                            &output.length);
+}
+
+template <typename Function>
+ChildOutput RunChild(Function function) noexcept {
+    ChildOutput output;
+    ftl_test_child::ChildHandle handle =
+        ftl_test_child::Spawn(reinterpret_cast<const void*>(function));
+    if (handle.process == nullptr) {
+        ++gFailures;
+        std::fprintf(stderr, "FAIL: child launch failed\n");
+        return output;
+    }
+    ReadAllInto(handle.readFd, output);
+    const ftl_test_child::ExitStatus status =
+        ftl_test_child::Wait(handle, 5000);
+    if (status.timedOut) {
+        output.signaled = true;
+        output.termSignal = 14; // SIGALRM-equivalent timeout marker
+    } else if (status.crashed) {
+        output.signaled = true;
+        output.termSignal = 4; // SIGILL-equivalent trap marker
+    } else {
+        output.exited = status.exited;
+        output.exitCode = status.exitCode;
+    }
+    return output;
+}
+
+#else
+
 [[maybe_unused]] void ReadAllInto(int fileDescriptor, ChildOutput& output) noexcept {
     for (;;) {
         char chunk[512];
@@ -1514,6 +1577,8 @@ ChildOutput RunChild(Function function) noexcept {
     output.exitCode = output.exited ? WEXITSTATUS(status) : -1;
     return output;
 }
+
+#endif
 
 [[maybe_unused]] void ChildVectorOob() noexcept {
     ftl::sf::Vector<int> vector;
@@ -1723,7 +1788,13 @@ ChildOutput RunChild(Function function) noexcept {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc >= 3 && std::strcmp(argv[1], "--ftl-child") == 0) {
+        ftl_test_child::RunEntry(argv[2]);
+        return 0;
+    }
+#endif
     ftl::sf::diag::SetSink(&QuietDiagSink, &gDiagMessages);
     ftl::sf::diag::SetEnabled(true);
     ftl::sf::diag::SetMinSeverity(ftl::sf::diag::Severity::Info);

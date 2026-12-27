@@ -1164,10 +1164,11 @@ using ThreadId = Uint64;
 ///
 /// Linux использует сырой `sched_yield`, POSIX — `sched_yield`, Win32 —
 /// `SwitchToThread`, неподдерживаемые цели выполняют барьер компилятора.
-#pragma push_macro("Yield")
+// winbase.h defines an empty function-like macro `Yield()`; undefine it so
+// the declaration and every later nt::Yield() call parse as the real
+// function. The macro is not restored: nothing depends on it.
 #undef Yield
 void Yield() noexcept;
-#pragma pop_macro("Yield")
 
 /// @brief Sleep for at least `nanoseconds` nanoseconds.
 /// @brief Спать не менее `nanoseconds` наносекунд.

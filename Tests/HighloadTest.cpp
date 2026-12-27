@@ -10,7 +10,24 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
-#include <dirent.h>
+#if defined(_WIN32)
+#  include <io.h>
+#  include <fcntl.h>
+// Windows CRT: _pipe/_read/_write/_close. Expose the POSIX names the
+// io_uring test sections use.
+inline int pipe(int fds[2]) noexcept {
+    return ::_pipe(fds, 4096, _O_BINARY);
+}
+inline int read(int fd, void* buffer, unsigned count) noexcept {
+    return ::_read(fd, buffer, count);
+}
+inline int write(int fd, const void* buffer, unsigned count) noexcept {
+    return ::_write(fd, buffer, count);
+}
+inline int close(int fd) noexcept { return ::_close(fd); }
+#else
+#  include <dirent.h>
+#endif
 
 using namespace ftl::sf;
 using namespace ftl::sf::net;
@@ -889,7 +906,8 @@ void TestWriteTimeout() {
     TcpStream stream;
     CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
     const int smallBuffer = 1024;
-    CHECK(::setsockopt(stream.Native(), SOL_SOCKET, SO_RCVBUF, &smallBuffer,
+    CHECK(::setsockopt(stream.Native(), SOL_SOCKET, SO_RCVBUF,
+                       reinterpret_cast<const char*>(&smallBuffer),
                        static_cast<socklen_t>(sizeof(smallBuffer))) == 0);
     CHECK(stream.SendAll("go", 2, 2000).Ok());
     const bool closed = WaitUntil(
@@ -1274,6 +1292,13 @@ void TestWorkerWaitErrorResilience() {
     std::printf("[ OK ] worker retries transient Wait errors\n");
 }
 
+#if defined(_WIN32)
+// /proc/self/fd does not exist on Windows; the fd-count comparison is Linux-
+// only, and the Windows build simply skips it.
+int CountOpenFds() {
+    return -1;
+}
+#else
 int CountOpenFds() {
     DIR* dir = ::opendir("/proc/self/fd");
     if (dir == nullptr) {
@@ -1294,6 +1319,7 @@ int CountOpenFds() {
     (void)::closedir(dir);
     return count;
 }
+#endif
 
 void TestFdCleanup() {
     const int before = CountOpenFds();
@@ -1332,7 +1358,11 @@ void TestFdCleanup() {
         (void)occupied.Close();
     }
     const int after = CountOpenFds();
+#if defined(_WIN32)
+    CHECK(before == -1 && after == -1);
+#else
     CHECK(before > 0 && after > 0);
+#endif
     CHECK(after == before);
     std::printf("[ OK ] fd cleanup across start/stop/failure (%d fds)\n", after);
 }

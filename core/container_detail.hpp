@@ -33,7 +33,7 @@
 
 namespace ftl {
 
-inline constexpr Size kInvalidIndex = SizeMax;
+// ftl::kInvalidIndex is defined by types.hpp, which this header includes.
 
 namespace core_detail {
 

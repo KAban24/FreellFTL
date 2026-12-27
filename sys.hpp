@@ -334,98 +334,209 @@ inline constexpr int OpenAppend = 0x400;
 inline constexpr int OpenCloseOnExec = 0x80000;
 inline constexpr int AtFdcwd = -100;
 #if defined(_WIN32)
-#  ifdef EPERM
-#    undef EPERM
-#  endif
-#  ifdef ENOENT
-#    undef ENOENT
-#  endif
-#  ifdef EINTR
-#    undef EINTR
-#  endif
-#  ifdef EIO
-#    undef EIO
-#  endif
-#  ifdef EACCES
-#    undef EACCES
-#  endif
-#  ifdef EEXIST
-#    undef EEXIST
-#  endif
-#  ifdef ENOMEM
-#    undef ENOMEM
-#  endif
-#  ifdef EINVAL
-#    undef EINVAL
-#  endif
-#  ifdef EBADF
-#    undef EBADF
-#  endif
-#  ifdef EBUSY
-#    undef EBUSY
-#  endif
-#  ifdef EPIPE
-#    undef EPIPE
-#  endif
-#  ifdef ERANGE
-#    undef ERANGE
-#  endif
-#  ifdef ENOSYS
-#    undef ENOSYS
-#  endif
-#  ifdef EISDIR
-#    undef EISDIR
-#  endif
-#  ifdef ENOTDIR
-#    undef ENOTDIR
-#  endif
-#  ifdef ENOSPC
-#    undef ENOSPC
-#  endif
-#  ifdef EMFILE
-#    undef EMFILE
-#  endif
-#  ifdef ENAMETOOLONG
-#    undef ENAMETOOLONG
-#  endif
-#  ifdef EROFS
-#    undef EROFS
-#  endif
-#  ifdef EXDEV
-#    undef EXDEV
-#  endif
-#  ifdef EAGAIN
-#    undef EAGAIN
-#  endif
-#  ifdef ETIMEDOUT
-#    undef ETIMEDOUT
-#  endif
-#  ifdef EOVERFLOW
-#    undef EOVERFLOW
-#  endif
-inline constexpr int EPERM = 1;
-inline constexpr int ENOENT = 2;
-inline constexpr int EINTR = 4;
-inline constexpr int EIO = 5;
-inline constexpr int EACCES = 13;
-inline constexpr int EEXIST = 17;
-inline constexpr int ENOMEM = 12;
-inline constexpr int EINVAL = 22;
-inline constexpr int EBADF = 9;
-inline constexpr int EBUSY = 16;
-inline constexpr int EPIPE = 32;
-inline constexpr int ERANGE = 34;
-inline constexpr int ENOSYS = 40;
-inline constexpr int EISDIR = 21;
-inline constexpr int ENOTDIR = 20;
-inline constexpr int ENOSPC = 28;
-inline constexpr int EMFILE = 24;
-inline constexpr int ENAMETOOLONG = 38;
-inline constexpr int EROFS = 30;
-inline constexpr int EXDEV = 18;
-inline constexpr int EAGAIN = 11;
-inline constexpr int ETIMEDOUT = 138;
-inline constexpr int EOVERFLOW = 132;
+// Values follow the Windows CRT errno table (mingw errno.h / MSVC errno.h).
+// Constants are prefixed kE* so the errno macros can be redirected onto them
+// after the namespace closes: a bare E* macro expands to the global alias and
+// ftl::sys::E* expands to ftl::sys::kE*. <windows.h> pulls <errno.h> in, so
+// the macros are always present here and would otherwise shadow the qualified
+// names (ftl::sys::ENOENT -> ftl::sys::2).
+inline constexpr int kEPERM = 1;
+inline constexpr int kENOENT = 2;
+inline constexpr int kESRCH = 3;
+inline constexpr int kEINTR = 4;
+inline constexpr int kEIO = 5;
+inline constexpr int kENXIO = 6;
+inline constexpr int kE2BIG = 7;
+inline constexpr int kENOEXEC = 8;
+inline constexpr int kEBADF = 9;
+inline constexpr int kECHILD = 10;
+inline constexpr int kEAGAIN = 11;
+inline constexpr int kENOMEM = 12;
+inline constexpr int kEACCES = 13;
+inline constexpr int kEFAULT = 14;
+inline constexpr int kEBUSY = 16;
+inline constexpr int kEEXIST = 17;
+inline constexpr int kEXDEV = 18;
+inline constexpr int kENODEV = 19;
+inline constexpr int kENOTDIR = 20;
+inline constexpr int kEISDIR = 21;
+inline constexpr int kENFILE = 23;
+inline constexpr int kEMFILE = 24;
+inline constexpr int kENOTTY = 25;
+inline constexpr int kEFBIG = 27;
+inline constexpr int kENOSPC = 28;
+inline constexpr int kESPIPE = 29;
+inline constexpr int kEROFS = 30;
+inline constexpr int kEMLINK = 31;
+inline constexpr int kEPIPE = 32;
+inline constexpr int kEDOM = 33;
+inline constexpr int kERANGE = 34;
+inline constexpr int kEDEADLK = 36;
+inline constexpr int kENAMETOOLONG = 38;
+inline constexpr int kENOLCK = 39;
+inline constexpr int kENOSYS = 40;
+inline constexpr int kENOTEMPTY = 41;
+inline constexpr int kEINVAL = 22;
+inline constexpr int kEILSEQ = 42;
+inline constexpr int kEDEADLOCK = 36;
+inline constexpr int kEWOULDBLOCK = 140;
+inline constexpr int kENOTSUP = 129;
+inline constexpr int kEOPNOTSUPP = 130;
+inline constexpr int kEDQUOT = 122;
+inline constexpr int kEPROTONOSUPPORT = 135;
+inline constexpr int kEADDRINUSE = 100;
+inline constexpr int kEADDRNOTAVAIL = 101;
+inline constexpr int kEAFNOSUPPORT = 102;
+inline constexpr int kEALREADY = 103;
+inline constexpr int kECONNREFUSED = 107;
+inline constexpr int kECONNRESET = 108;
+inline constexpr int kECONNABORTED = 106;
+inline constexpr int kEISCONN = 113;
+inline constexpr int kEDESTADDRREQ = 109;
+inline constexpr int kEMSGSIZE = 115;
+inline constexpr int kENETUNREACH = 118;
+inline constexpr int kENOTCONN = 126;
+inline constexpr int kENOTSOCK = 128;
+inline constexpr int kEHOSTUNREACH = 110;
+inline constexpr int kEINPROGRESS = 112;
+inline constexpr int kELOOP = 114;
+inline constexpr int kETIMEDOUT = 138;
+inline constexpr int kETXTBSY = 139;
+inline constexpr int kEOVERFLOW = 132;
+
+// Redirect the <errno.h> macros (pulled in by <windows.h>) onto the constants
+// above. Bare E* expands to the kE* name; the qualified ftl::sys::E* expands
+// to ftl::sys::kE*. Values match the Windows CRT table, so libstdc++/MSVC
+// headers parsing errno comparisons after this point keep working through the
+// redirected macros. The global aliases for bare uses are declared after the
+// namespace closes.
+#undef EPERM
+#undef ENOENT
+#undef ESRCH
+#undef EINTR
+#undef EIO
+#undef ENXIO
+#undef E2BIG
+#undef ENOEXEC
+#undef EBADF
+#undef ECHILD
+#undef EAGAIN
+#undef ENOMEM
+#undef EACCES
+#undef EFAULT
+#undef EBUSY
+#undef EEXIST
+#undef EXDEV
+#undef ENODEV
+#undef ENOTDIR
+#undef EISDIR
+#undef ENFILE
+#undef EMFILE
+#undef ENOTTY
+#undef EFBIG
+#undef ENOSPC
+#undef ESPIPE
+#undef EROFS
+#undef EMLINK
+#undef EPIPE
+#undef EDOM
+#undef ERANGE
+#undef EDEADLK
+#undef ENAMETOOLONG
+#undef ENOLCK
+#undef ENOSYS
+#undef ENOTEMPTY
+#undef EINVAL
+#undef EILSEQ
+#undef EDEADLOCK
+#undef EWOULDBLOCK
+#undef ENOTSUP
+#undef EOPNOTSUPP
+#undef EDQUOT
+#undef EPROTONOSUPPORT
+#undef EADDRINUSE
+#undef EADDRNOTAVAIL
+#undef EAFNOSUPPORT
+#undef EALREADY
+#undef ECONNREFUSED
+#undef ECONNRESET
+#undef ECONNABORTED
+#undef EISCONN
+#undef EDESTADDRREQ
+#undef EMSGSIZE
+#undef ENETUNREACH
+#undef ENOTCONN
+#undef ENOTSOCK
+#undef EHOSTUNREACH
+#undef EINPROGRESS
+#undef ELOOP
+#undef ETIMEDOUT
+#undef ETXTBSY
+#undef EOVERFLOW
+
+#define EPERM kEPERM
+#define ENOENT kENOENT
+#define ESRCH kESRCH
+#define EINTR kEINTR
+#define EIO kEIO
+#define ENXIO kENXIO
+#define E2BIG kE2BIG
+#define ENOEXEC kENOEXEC
+#define EBADF kEBADF
+#define ECHILD kECHILD
+#define EAGAIN kEAGAIN
+#define ENOMEM kENOMEM
+#define EACCES kEACCES
+#define EFAULT kEFAULT
+#define EBUSY kEBUSY
+#define EEXIST kEEXIST
+#define EXDEV kEXDEV
+#define ENODEV kENODEV
+#define ENOTDIR kENOTDIR
+#define EISDIR kEISDIR
+#define ENFILE kENFILE
+#define EMFILE kEMFILE
+#define ENOTTY kENOTTY
+#define EFBIG kEFBIG
+#define ENOSPC kENOSPC
+#define ESPIPE kESPIPE
+#define EROFS kEROFS
+#define EMLINK kEMLINK
+#define EPIPE kEPIPE
+#define EDOM kEDOM
+#define ERANGE kERANGE
+#define EDEADLK kEDEADLK
+#define ENAMETOOLONG kENAMETOOLONG
+#define ENOLCK kENOLCK
+#define ENOSYS kENOSYS
+#define ENOTEMPTY kENOTEMPTY
+#define EINVAL kEINVAL
+#define EILSEQ kEILSEQ
+#define EDEADLOCK kEDEADLOCK
+#define EWOULDBLOCK kEWOULDBLOCK
+#define ENOTSUP kENOTSUP
+#define EOPNOTSUPP kEOPNOTSUPP
+#define EDQUOT kEDQUOT
+#define EPROTONOSUPPORT kEPROTONOSUPPORT
+#define EADDRINUSE kEADDRINUSE
+#define EADDRNOTAVAIL kEADDRNOTAVAIL
+#define EAFNOSUPPORT kEAFNOSUPPORT
+#define EALREADY kEALREADY
+#define ECONNREFUSED kECONNREFUSED
+#define ECONNRESET kECONNRESET
+#define ECONNABORTED kECONNABORTED
+#define EISCONN kEISCONN
+#define EDESTADDRREQ kEDESTADDRREQ
+#define EMSGSIZE kEMSGSIZE
+#define ENETUNREACH kENETUNREACH
+#define ENOTCONN kENOTCONN
+#define ENOTSOCK kENOTSOCK
+#define EHOSTUNREACH kEHOSTUNREACH
+#define EINPROGRESS kEINPROGRESS
+#define ELOOP kELOOP
+#define ETIMEDOUT kETIMEDOUT
+#define ETXTBSY kETXTBSY
+#define EOVERFLOW kEOVERFLOW
 #endif
 inline constexpr int ErrRange = ftl::sys::ERANGE;
 
@@ -792,3 +903,73 @@ inline const char* Getenv(const char* name) noexcept {
 }
 
 } // namespace ftl::sys
+
+#if defined(_WIN32)
+// Global aliases for the redirected errno macros: bare E* expands to kE*
+// inside the ftl::sys namespace and at these global aliases outside it. The
+// #undef/#define redirection itself sits right after the constant declarations.
+using ::ftl::sys::kEPERM;
+using ::ftl::sys::kENOENT;
+using ::ftl::sys::kESRCH;
+using ::ftl::sys::kEINTR;
+using ::ftl::sys::kEIO;
+using ::ftl::sys::kENXIO;
+using ::ftl::sys::kE2BIG;
+using ::ftl::sys::kENOEXEC;
+using ::ftl::sys::kEBADF;
+using ::ftl::sys::kECHILD;
+using ::ftl::sys::kEAGAIN;
+using ::ftl::sys::kENOMEM;
+using ::ftl::sys::kEACCES;
+using ::ftl::sys::kEFAULT;
+using ::ftl::sys::kEBUSY;
+using ::ftl::sys::kEEXIST;
+using ::ftl::sys::kEXDEV;
+using ::ftl::sys::kENODEV;
+using ::ftl::sys::kENOTDIR;
+using ::ftl::sys::kEISDIR;
+using ::ftl::sys::kENFILE;
+using ::ftl::sys::kEMFILE;
+using ::ftl::sys::kENOTTY;
+using ::ftl::sys::kEFBIG;
+using ::ftl::sys::kENOSPC;
+using ::ftl::sys::kESPIPE;
+using ::ftl::sys::kEROFS;
+using ::ftl::sys::kEMLINK;
+using ::ftl::sys::kEPIPE;
+using ::ftl::sys::kEDOM;
+using ::ftl::sys::kERANGE;
+using ::ftl::sys::kEDEADLK;
+using ::ftl::sys::kENAMETOOLONG;
+using ::ftl::sys::kENOLCK;
+using ::ftl::sys::kENOSYS;
+using ::ftl::sys::kENOTEMPTY;
+using ::ftl::sys::kEINVAL;
+using ::ftl::sys::kEILSEQ;
+using ::ftl::sys::kEDEADLOCK;
+using ::ftl::sys::kEWOULDBLOCK;
+using ::ftl::sys::kENOTSUP;
+using ::ftl::sys::kEOPNOTSUPP;
+using ::ftl::sys::kEDQUOT;
+using ::ftl::sys::kEPROTONOSUPPORT;
+using ::ftl::sys::kEADDRINUSE;
+using ::ftl::sys::kEADDRNOTAVAIL;
+using ::ftl::sys::kEAFNOSUPPORT;
+using ::ftl::sys::kEALREADY;
+using ::ftl::sys::kECONNREFUSED;
+using ::ftl::sys::kECONNRESET;
+using ::ftl::sys::kECONNABORTED;
+using ::ftl::sys::kEISCONN;
+using ::ftl::sys::kEDESTADDRREQ;
+using ::ftl::sys::kEMSGSIZE;
+using ::ftl::sys::kENETUNREACH;
+using ::ftl::sys::kENOTCONN;
+using ::ftl::sys::kENOTSOCK;
+using ::ftl::sys::kEHOSTUNREACH;
+using ::ftl::sys::kEINPROGRESS;
+using ::ftl::sys::kELOOP;
+using ::ftl::sys::kETIMEDOUT;
+using ::ftl::sys::kETXTBSY;
+using ::ftl::sys::kEOVERFLOW;
+
+#endif
