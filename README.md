@@ -138,6 +138,48 @@ int main() {
 
 Interactive examples and explanations live in the [Learn tab](site/learn.html).
 
+### Packet-session facade, highload/HFT presets and C ABI
+
+- **Real OOP network (`core/net_facade.hpp`):** `ftl::net::server`, `ftl::net::connect` and typed `ftl::net::packet<T>` with `send`/`wait`/`check`, background I/O workers (`set.workers`), TCP, UDP and POSIX Unix-domain IPC, frame CRC32 validation, lazy outgoing connections, per-peer queues and self-describing crypto envelopes (SHA-256/SHA-512/BLAKE3 digest verification, AES-256-GCM and ChaCha20-Poly1305 AEAD). `https`/`tls`/`http`/`quic`/`ws`/`wss` are reserved and return `status::notSupported`.
+- **Worker pool (`mt_facade.hpp`):** `ftl::mt::workerPool` with fluent `set.workers/queue/autoStart/drain/flags`, real `ThreadPool` workers, `task`/`submitBatch`/`parallelFor`, status and stats.
+- **Highload/HFT namespaces:** `hl.hpp` (`ftl::hl::server` / `ftl::hl::pool`) and `hf.hpp` (`ftl::hf::server` / `ftl::hf::pool`) expose bitfield option structs, worker selection and the same fluent lifecycle; `hf` presets default to one worker, bounded queue and spin polling.
+- **C ABI (`C-api/`):** C11 headers (`C-api/ftlC.h`) and static `ftl_c` library covering memory, buffers/strings/containers, crypto, packet networking, worker pools/mutex/thread, filesystem, time/console and OSDev platform/backend callback tables.
+- **OSDev HAL (`osdev/backend.hpp`, `host_backend.hpp`, `net.hpp`, `net_facade.hpp`):** function-pointer tables for alloc/sync/thread/time/console/network drivers, hosted Linux backend, freestanding arena backend, and a freestanding framed `netServer`/`netFacade` over driver `tx`/`rx`/`poll`/`close` callbacks with endpoint/CRC validation.
+
+```cpp
+#include "ftl.hpp"
+
+int main() {
+    ftl::net::server back;
+    back.set.ip("127.0.0.1");
+    back.set.port(0);
+    back.set.protocol(ftl::net::protocol::tcp);
+    back.set.workers(2);
+    back.start();
+
+    ftl::net::connect home;
+    home.set.ip("127.0.0.1");
+    home.set.port(back.boundPort());
+    home.set.protocol(ftl::net::protocol::tcp);
+
+    ftl::net::server front;
+    ftl::net::packet<ftl::int16_t> temp;
+    temp = static_cast<ftl::int16_t>(7);
+    temp.crypto.enc(ftl::net::sha256);
+    front.send(home, temp);
+
+    ftl::net::packet<ftl::int16_t> incoming;
+    ftl::net::connect from;
+    back.wait(incoming, &from, 2000);
+    back.send(from, incoming);
+    ftl::net::packet<ftl::int16_t> answer;
+    front.wait(home, answer, 2000);
+    back.stop();
+    front.stop();
+    return answer.value == 7 ? 0 : 1;
+}
+```
+
 ---
 
 ## Forced SIMD vectorization macros (`vectorize.hpp`)
@@ -733,7 +775,7 @@ make -C Examples/kernel qemu-test
 
 `qemu-test` boots the current kernel image with a minimal freestanding init and `-smp 2`, loads/unloads `ftl_kernel_demo.ko`, then loads `ftl_kernel_server.ko`, mounts devtmpfs, exercises the full protocol and 32-request PUT/GET/DEL bursts over `/dev/ftl_server`, checks non-blocking `EAGAIN`, non-root open denial, `SIGKILL` interruption of a blocked read (with pipe handshake proving the child reached `read`), small-buffer `EMSGSIZE` response preservation and `KEYS` truncation (`...` indicator, <=512 bytes), unloads it, and fails if the kernel log contains a warning, BUG, oops, panic, fail marker, arena leak or return-thunk warning. No root/sudo is required; direct `insmod` on the live host is optional and still needs root. GCC and Clang C++ builds are supported (`CXX=clang++ make -C Examples/kernel qemu-test`).
 
-CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`ftl`** (SF layer + `ftl_core`). CMake options: `SF_SAFETY_LEVEL` (`AUTO` default, or `LIGHT`/`MEDIUM`/`HARD`; emits `SF_SAFETY_LEVEL=SF_SAFETY_LEVEL_<tier>` for SF targets), `FTL_SAFETY_COMPILE` (compile-time safety profile + two nested ASan/UBSan and TSan test passes), `FTL_ENABLE_SANITIZERS`, `FTL_OPTIMIZE_FOR_SIZE` (`-Os`/`-Oz` + LTO), `FTL_SIMD_LEVEL` (`AVX2` default = 256-bit runtime-dispatched AVX2 max, `SSE2` = disable AVX2 kernels, `SCALAR` = no explicit SIMD; AVX-512 is rejected/never emitted), `FTL_BUILD_TESTS`, `FTL_BUILD_EXAMPLES`, `FTL_BUILD_BENCHMARKS`.
+CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl`** (SF layer + `ftl_core`) and **`ftl_c`** (C ABI from `C-api/`). CMake options: `SF_SAFETY_LEVEL` (`AUTO` default, or `LIGHT`/`MEDIUM`/`HARD`; emits `SF_SAFETY_LEVEL=SF_SAFETY_LEVEL_<tier>` for SF targets), `FTL_SAFETY_COMPILE` (compile-time safety profile + two nested ASan/UBSan and TSan test passes), `FTL_ENABLE_SANITIZERS`, `FTL_OPTIMIZE_FOR_SIZE` (`-Os`/`-Oz` + LTO), `FTL_SIMD_LEVEL` (`AVX2` default = 256-bit runtime-dispatched AVX2 max, `SSE2` = disable AVX2 kernels, `SCALAR` = no explicit SIMD; AVX-512 is rejected/never emitted), `FTL_BUILD_TESTS`, `FTL_BUILD_EXAMPLES`, `FTL_BUILD_BENCHMARKS`, `FTL_BUILD_C_API` (`ON` default).
 
 ---
 
@@ -743,6 +785,7 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`
 - MSVC paths are guarded (`/EHs-c-`, `/GR-`, `__fastfail` trap, builtin integer fallbacks, dllimport guards for the static CRT) and statically analyzed, but not yet compiled or tested on an MSVC host.
 - Windows hardening details: `_WIN32` errno/syscall tables, reactor backend stubs for non-Linux, shared atomic load/store helpers, `ws2_32` link on MinGW, project-wide `-fno-exceptions -fno-rtti` in CMake, and fork-free child-process re-exec in platform tests for MinGW.
 - Benchmark suite stabilization: CPU topology pinning with SMT sibling pairs, RAII affinity restore per case, ring benchmark split into SPSC and MPSC variants (34 cases), median and min statistics.
+- Implemented the real OOP network facade (`core/net_facade.hpp`) with TCP/UDP/IPC sessions, typed packets, crypto envelopes and worker threads; real `mt_facade.hpp::workerPool`; `hl.hpp`/`hf.hpp` presets; OSDev function-pointer HAL (`osdev/backend.hpp`, `host_backend.hpp`) and driver-bound framed network (`osdev/net.hpp`, `net_facade.hpp`); full C ABI module set in `C-api/` with `ftl_c` target, pure-C smoke test and demo. Added `net_facade_test`, `mt_facade_test`, `osdev_backend_test`, `hl_hf_test`, `c_api_test`, `c_api_demo`, `oop_network`.
 
 ## v0.6.0-beta updates
 

@@ -1,117 +1,217 @@
 #pragma once
 
+// Freestanding typed packet facade over netServer/netBackendBinding.
+// Endpoint-addressed framing with checksum validation; no std/CRT/POSIX.
+
 #include "../types.hpp"
-#include "../core/net_facade.hpp"
+#include "backend.hpp"
 #include "net.hpp"
 
 namespace ftl::osdev {
 
-// Обязательный контракт драйвера сети для ядра/OSDev: без валидных указателей start() не поднимется.
-struct netDriverOps {
-    int32_t (*tx)(void* ctx, const void* data, usize len) = nullptr;
-    int32_t (*rx)(void* ctx, void* out, usize cap) = nullptr;
-    int32_t (*poll)(void* ctx, uint32_t timeoutMs) = nullptr;
-    void (*close)(void* ctx) = nullptr;
-};
-
-struct netBackendBinding {
-    void* driverCtx = nullptr;
-    netDriverOps ops{};
-    uint32_t mtu = 1500;
-    uint8_t mac[6]{};
-
-    bool isValid() const noexcept {
-        return ops.tx != nullptr && ops.rx != nullptr && ops.poll != nullptr;
-    }
-};
-
-// Прокси-интерфейс к фичам ftl::net через кастомный бэкенд драйвера (без прямых сисколлов юзермода).
 class netFacade {
 public:
     struct settings {
         netFacade& owner;
 
-        settings& bind(const netBackendBinding& binding) noexcept {
-            owner.binding = binding;
+        settings& bind(const netBackendBinding& value) noexcept {
+            owner.server.set.bind(value);
             return *this;
         }
         settings& port(uint16_t value) noexcept {
-            owner.portValue = value;
+            owner.server.set.port(value);
             return *this;
         }
-        settings& workers(uint32_t count) noexcept {
-            owner.workersCount = count;
+        settings& mtu(uint16_t value) noexcept {
+            owner.server.set.mtu(value);
             return *this;
         }
-        settings& backlog(uint32_t size) noexcept {
-            owner.backlogSize = size;
+        settings& maxFrame(uint16_t value) noexcept {
+            owner.server.set.maxFrame(value);
+            return *this;
+        }
+        settings& options(const netOptions& value) noexcept {
+            owner.server.set.options(value);
+            return *this;
+        }
+        settings& checksum(bool enabled) noexcept {
+            owner.server.set.checksum(enabled);
             return *this;
         }
     };
 
-    netBackendBinding binding{};
-    uint16_t portValue = 8080;
-    uint32_t workersCount = 1;
-    uint32_t backlogSize = 64;
-    bool active = false;
+    netServer server{};
     settings set{*this};
 
-    bool start() noexcept {
-        if (!binding.isValid()) {
-            active = false;
-            return false;
-        }
-        active = true;
-        return true;
+    netFacade() noexcept : server{}, set{*this} {}
+
+    bool start() noexcept { return server.start(); }
+    bool update() noexcept { return server.update(); }
+    bool stop() noexcept { return server.stop(); }
+    bool isActive() const noexcept { return server.running; }
+    const netStats& stats() const noexcept { return server.stats; }
+    netReceiveStatus lastReceiveStatus() const noexcept {
+        return server.lastReceiveStatus;
     }
 
-    bool update() noexcept {
-        if (!active || !binding.isValid()) {
-            return false;
-        }
-        const int32_t rc = binding.ops.poll(binding.driverCtx, 0);
-        return rc >= 0;
+    bool sendPacket(const netEndpoint& target, uint16_t type,
+                    const void* payload, usize len) noexcept {
+        return server.sendPacket(target, type, 0u, payload, len);
     }
 
-    bool stop() noexcept {
-        if (binding.ops.close != nullptr) {
-            binding.ops.close(binding.driverCtx);
-        }
-        active = false;
-        return true;
+    bool sendPacket(const netEndpoint& target, uint16_t type, uint8_t flags,
+                    const void* payload, usize len) noexcept {
+        return server.sendPacket(target, type, flags, payload, len);
     }
 
-    template <typename Payload>
-    bool sendPacket(const ftl::net::connect& target, const ftl::net::packet<Payload>& pkt) noexcept {
-        if (!active || !binding.isValid()) {
-            return false;
-        }
-        (void)target;
-        const int32_t sent = binding.ops.tx(binding.driverCtx, &pkt.value, sizeof(Payload));
-        return sent == static_cast<int32_t>(sizeof(Payload));
+    bool receivePacket(netEndpoint* from, uint16_t* type, void* out,
+                       usize cap, usize* outLen,
+                       uint32_t timeoutMs = 0u) noexcept {
+        return receivePacket(from, type, nullptr, out, cap, outLen, timeoutMs);
     }
 
-    template <typename Payload>
-    bool checkPacket(const ftl::net::connect& target, ftl::net::packet<Payload>& pkt) noexcept {
-        if (!active || !binding.isValid()) {
+    bool receivePacket(netEndpoint* from, uint16_t* type, uint8_t* flags,
+                       void* out, usize cap, usize* outLen,
+                       uint32_t timeoutMs) noexcept {
+        server.lastReceiveStatus = netReceiveStatus::empty;
+        if (!server.running) {
             return false;
         }
-        (void)target;
-        return binding.ops.poll(binding.driverCtx, 0) > 0 && pkt.builder.ok();
+        if (!server.hasPacket()) {
+            if (timeoutMs == 0u) {
+                if (!server.update()) {
+                    return false;
+                }
+            } else {
+                if (server.pump(timeoutMs) < 0) {
+                    return false;
+                }
+                if (!server.hasPacket() && !server.update()) {
+                    return false;
+                }
+            }
+        }
+        return server.receive(type, flags, out, cap, outLen, from);
     }
 
-    template <typename Payload>
-    bool waitPacket(const ftl::net::connect& target, ftl::net::packet<Payload>& pkt, uint32_t timeoutMs = 1000) noexcept {
-        if (!active || !binding.isValid()) {
+    bool checkPacket(netEndpoint* from, uint16_t* type, void* out, usize cap,
+                     usize* outLen) noexcept {
+        return checkPacket(from, type, nullptr, out, cap, outLen);
+    }
+
+    bool checkPacket(netEndpoint* from, uint16_t* type, uint8_t* flags,
+                     void* out, usize cap, usize* outLen) noexcept {
+        server.lastReceiveStatus = netReceiveStatus::empty;
+        if (!server.running) {
             return false;
         }
-        (void)target;
-        const int32_t ready = binding.ops.poll(binding.driverCtx, timeoutMs);
-        if (ready <= 0) {
+        if (!server.hasPacket() && !server.update()) {
             return false;
         }
-        const int32_t got = binding.ops.rx(binding.driverCtx, &pkt.value, sizeof(Payload));
-        return got == static_cast<int32_t>(sizeof(Payload));
+        if (!server.hasPacket()) {
+            return false;
+        }
+        return server.receive(type, flags, out, cap, outLen, from);
+    }
+
+    bool checkPacket(const netEndpoint& target, uint16_t* type, void* out,
+                     usize cap, usize* outLen) noexcept {
+        return checkPacket(target, nullptr, type, nullptr, out, cap, outLen);
+    }
+
+    bool checkPacket(const netEndpoint& target, netEndpoint* from,
+                     uint16_t* type, void* out, usize cap,
+                     usize* outLen) noexcept {
+        return checkPacket(target, from, type, nullptr, out, cap, outLen);
+    }
+
+    bool checkPacket(const netEndpoint& target, netEndpoint* from,
+                     uint16_t* type, uint8_t* flags, void* out, usize cap,
+                     usize* outLen) noexcept {
+        server.lastReceiveStatus = netReceiveStatus::empty;
+        if (!server.running) {
+            return false;
+        }
+        if (!server.hasPacketFrom(target) && !server.update()) {
+            return false;
+        }
+        if (!server.hasPacketFrom(target)) {
+            return false;
+        }
+        return server.receiveFrom(target, type, flags, out, cap, outLen, from);
+    }
+
+    bool waitPacket(netEndpoint* from, uint16_t* type, void* out, usize cap,
+                    usize* outLen, uint32_t timeoutMs = 1000u) noexcept {
+        return waitPacket(from, type, nullptr, out, cap, outLen, timeoutMs);
+    }
+
+    bool waitPacket(netEndpoint* from, uint16_t* type, uint8_t* flags,
+                    void* out, usize cap, usize* outLen,
+                    uint32_t timeoutMs = 1000u) noexcept {
+        server.lastReceiveStatus = netReceiveStatus::empty;
+        if (!server.running) {
+            return false;
+        }
+        if (!server.hasPacket()) {
+            if (timeoutMs == 0u) {
+                if (!server.update()) {
+                    return false;
+                }
+            } else {
+                if (server.pump(timeoutMs) < 0) {
+                    return false;
+                }
+                if (!server.hasPacket() && !server.update()) {
+                    return false;
+                }
+            }
+        }
+        if (!server.hasPacket()) {
+            return false;
+        }
+        return server.receive(type, flags, out, cap, outLen, from);
+    }
+
+    bool waitPacket(const netEndpoint& target, uint16_t* type, void* out,
+                    usize cap, usize* outLen,
+                    uint32_t timeoutMs = 1000u) noexcept {
+        return waitPacket(target, nullptr, type, nullptr, out, cap, outLen,
+                          timeoutMs);
+    }
+
+    bool waitPacket(const netEndpoint& target, netEndpoint* from,
+                    uint16_t* type, void* out, usize cap, usize* outLen,
+                    uint32_t timeoutMs = 1000u) noexcept {
+        return waitPacket(target, from, type, nullptr, out, cap, outLen,
+                          timeoutMs);
+    }
+
+    bool waitPacket(const netEndpoint& target, netEndpoint* from,
+                    uint16_t* type, uint8_t* flags, void* out, usize cap,
+                    usize* outLen, uint32_t timeoutMs = 1000u) noexcept {
+        server.lastReceiveStatus = netReceiveStatus::empty;
+        if (!server.running) {
+            return false;
+        }
+        if (!server.hasPacketFrom(target)) {
+            if (timeoutMs == 0u) {
+                if (!server.update()) {
+                    return false;
+                }
+            } else {
+                if (server.pump(timeoutMs) < 0) {
+                    return false;
+                }
+                if (!server.hasPacketFrom(target) && !server.update()) {
+                    return false;
+                }
+            }
+        }
+        if (!server.hasPacketFrom(target)) {
+            return false;
+        }
+        return server.receiveFrom(target, type, flags, out, cap, outLen, from);
     }
 };
 

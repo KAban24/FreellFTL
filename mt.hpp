@@ -751,6 +751,7 @@ Size MtDebugUsableSize(const void* pointer) noexcept;
 bool MtDebugOwns(const void* pointer) noexcept;
 bool MtDebugValidate() noexcept;
 void MtDebugReportLeaks() noexcept;
+AllocStats MtDebugStats() noexcept;
 
 #else
 
@@ -1049,6 +1050,14 @@ inline void dealloc(void* pointer) noexcept {
 inline void report_leaks() noexcept {
 #if FTL_ALLOC_DEBUG
     detail::MtDebugReportLeaks();
+#endif
+}
+
+[[nodiscard]] inline AllocStats alloc_stats() noexcept {
+#if FTL_ALLOC_DEBUG
+    return detail::MtDebugStats();
+#else
+    return AllocStats{};
 #endif
 }
 

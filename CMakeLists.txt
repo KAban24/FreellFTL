@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(FTL VERSION 0.6.1 LANGUAGES CXX)
 
+option(FTL_BUILD_C_API "Build the FTL C ABI library and C API smoke tests" ON)
+if(FTL_BUILD_C_API)
+    enable_language(C)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -9,10 +14,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # consumer compiles without EH frames; on MinGW x64 this also avoids SJLJ
 # unwind stub references (its libgcc ships SEH symbols only).
 add_compile_options(
-    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-fno-exceptions>
-    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-fno-rtti>
-    $<$<CXX_COMPILER_ID:MSVC>:/EHs-c->
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-fno-exceptions>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-fno-rtti>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/EHs-c->
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/GR->
 )
 
 set(SF_SAFETY_LEVEL "AUTO" CACHE STRING "SF safety level: AUTO (Debug=HARD, Release=MEDIUM), LIGHT, MEDIUM or HARD")
@@ -167,6 +172,26 @@ if(FTL_SAFETY_COMPILE)
     target_compile_definitions(ftl PUBLIC FTL_SAFETY_COMPILE=1)
 endif()
 
+if(FTL_BUILD_C_API)
+    add_library(ftl_c STATIC
+        C-api/types.cpp
+        C-api/memory.cpp
+        C-api/buffer.cpp
+        C-api/containers.cpp
+        C-api/crypto.cpp
+        C-api/net.cpp
+        C-api/mt.cpp
+        C-api/os.cpp
+        C-api/fs.cpp
+    )
+    target_include_directories(ftl_c PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/C-api
+    )
+    target_link_libraries(ftl_c PUBLIC ftl)
+    ftl_apply_strict_options(ftl_c)
+endif()
+
 if(FTL_BUILD_TESTS)
     enable_testing()
     function(ftl_add_test name source)
@@ -264,6 +289,29 @@ if(FTL_BUILD_TESTS)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/StlBridgeTest.cpp)
         ftl_add_core_test(stl_bridge_test Tests/StlBridgeTest.cpp)
     endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/NetFacadeTest.cpp)
+        ftl_add_test(net_facade_test Tests/NetFacadeTest.cpp)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/MtFacadeTest.cpp)
+        ftl_add_test(mt_facade_test Tests/MtFacadeTest.cpp)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/OsdevBackendTest.cpp)
+        ftl_add_test(osdev_backend_test Tests/OsdevBackendTest.cpp)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/HLHFTest.cpp)
+        ftl_add_test(hl_hf_test Tests/HLHFTest.cpp)
+    endif()
+    if(FTL_BUILD_C_API AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/CApiTest.c)
+        add_executable(c_api_test Tests/CApiTest.c)
+        target_link_libraries(c_api_test PRIVATE ftl_c)
+        target_compile_definitions(c_api_test PRIVATE
+            "FTL_C_TEST_DIR=\"${CMAKE_CURRENT_BINARY_DIR}\"")
+        set_target_properties(c_api_test PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF)
+        add_test(NAME c_api_test COMMAND c_api_test)
+    endif()
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/FreestandingProbe.cpp)
         add_executable(freestanding_probe Tests/FreestandingProbe.cpp)
         target_link_libraries(freestanding_probe PRIVATE ftl_core)
@@ -347,6 +395,18 @@ if(FTL_BUILD_EXAMPLES)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Examples/OopConcurrency.cpp)
         add_executable(oop_concurrency Examples/OopConcurrency.cpp)
         target_link_libraries(oop_concurrency PRIVATE ftl_core)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Examples/OopNetwork.cpp)
+        add_executable(oop_network Examples/OopNetwork.cpp)
+        target_link_libraries(oop_network PRIVATE ftl)
+    endif()
+    if(FTL_BUILD_C_API AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Examples/C-api/demo.c)
+        add_executable(c_api_demo Examples/C-api/demo.c)
+        target_link_libraries(c_api_demo PRIVATE ftl_c)
+        set_target_properties(c_api_demo PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF)
     endif()
 endif()
 

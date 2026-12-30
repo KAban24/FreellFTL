@@ -40,6 +40,10 @@
 #include "core/crypto.hpp"
 #include "core/network.hpp"
 #include "core/packet.hpp"
+#include "core/net_facade.hpp"
+#include "mt_facade.hpp"
+#include "hl.hpp"
+#include "hf.hpp"
 
 #include "nt.hpp"
 #include "os/os.hpp"

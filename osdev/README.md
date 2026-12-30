@@ -20,6 +20,10 @@ Include the umbrella header:
 | `random.hpp` | `hardwareEntropy()` (`RDRAND`/`RNDR`), `rng` (`xoshiro256**` with unbiased `mulHighU64` `range`), `chacha20Rng` (RFC 8439 CSPRNG). |
 | `scheduler.hpp` | `scheduler<MaxTasks>` (cooperative periodic/one-shot), `priorityScheduler<MaxTasks, NumPriorities>` (O(1) priority bitmap via `ctz64`, task states, sleep/wake, block/unblock, quantum tracking, CPU affinity bitmask). |
 | `ramfs.hpp` | Fixed-table zero-allocation in-memory filesystem (`ramFs<MaxFiles, MaxFileSize, MaxNameLen>`). |
+| `backend.hpp` | Function-pointer HAL tables (`allocOps`, `syncOps`, `threadOps`, `timeOps`, `consoleOps`, `netDriverOps`, `netBackendBinding`, `backend`) and `makeFreestandingBackend(arena, arenaBytes, time)`. |
+| `host_backend.hpp` | Hosted-only `makeHostBackend()` over `ftl::mt` allocator/threads and `ftl::time` monotonic clock. Included by `osdev.hpp` only when `__STDC_HOSTED__ == 1`. |
+| `net.hpp` | Freestanding framed packet layer over driver tx/rx/poll/close callbacks: `netEndpoint`, `netOptions`, `netConfig`, `netStats`, `netServer` with CRC32 validation, fixed rx/tx buffers and `mtu` payload limit. The server is single-threaded with a fixed 4-frame rx queue (`kNetQueueDepth`); worker/backlog knobs are not exposed, and the C API returns `NotSupported` for `SetWorkers`/`SetBacklog`. |
+| `net_facade.hpp` | Typed endpoint-addressed `netFacade` wrapper (`sendPacket`, `receivePacket`, `checkPacket`, `waitPacket`, `stats`). |
 | `osdev_flags.cmake` | Ready-to-use `ftl_osdev_configure_target(target ARCH x86_64|aarch64|riscv64)` CMake helper. |
 
 ## Recommended Kernel Compilation Flags (x86_64)

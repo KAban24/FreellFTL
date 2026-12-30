@@ -144,6 +144,11 @@ Gotchas:
 | Native/OS | `nt.hpp/.cpp` (`ftl::nt`), `os/os.hpp` (`ftl::os`) | `nt`: `linux_sys` raw calls, `Mapping`, `Futex`, `Mutex`, `LockGuard`, `ConditionVariable`, `NativeAllocator`, `ClockGettime`, `SleepNs`, `Random`; aliases `ftl::nt::sf`/`ftl::sf::nt`. `os`: `Error`/`Result<T>`, `System`, `Environment`, `Process`, `DynamicLibrary`, `Pipe`, `Terminal`, `VirtualMemory` |
 | Console/FS | `console.hpp/.cpp` (`ftl`), `filesystem.hpp/.cpp` (`ftl::fs`), `mmap.hpp/.cpp` | `ftl::print(...)`, `ftl::output >> ...`, `ftl::input >> ...`, manipulators; `fs::Path/File/FileSystem/Stat/Open/Read/Write/read_file/write_file`, `MappedFile` |
 | Entry/kernel | `entry.hpp` (`ftl`) | `FTL_DEFINE_MAIN`, `FTL_DEFINE_KERNEL_MODULE_MAIN`, `FTL_DEFINE_RTOS_MAIN`, freestanding `_start`; kernel demo `Examples/kernel/` |
+| **Packet-session facade** | `core/net_facade.hpp` (`ftl::net`) | Real OOP `server`, `connect`, `packet<T>` with `send`/`wait`/`check`, lazy TCP/UDP/POSIX-IPC sessions, background workers (`set.workers`, `activeWorkers`), CRC32 framing, `packetCodec<T>` (`integral`/`ftl::string`/trivially-copyable), self-describing crypto envelopes (`crypto.enc(sha256/sha512/blake3/aes256Gcm/chacha20Poly1305)`); unsupported TLS/HTTPS/HTTP/QUIC/WS/WSS return `status::notSupported` |
+| **MT facade** | `mt_facade.hpp` (`ftl::mt`) | Real `workerPool` over `ThreadPool`: `set.workers/queue/autoStart/drain/flags`, bitfield `poolOptions`, `task`/`submit`/`submitBatch`/`wait`/`waitFor`/`parallelFor`/`stats`/`lastStatus` |
+| **Highload/HFT presets** | `hl.hpp` (`ftl::hl`), `hf.hpp` (`ftl::hf`) | `server`/`pool` wrappers with bitfield `serverOptions`/`poolOptions`, fluent config, `start/stop/update/send/wait/check/stats`; `hf` defaults to 1 worker, bounded queue, spin polling |
+| **C ABI** | `C-api/ftlC.h`, `C-api/*.h` (`extern "C"`), `ftl_c` | C11 opaque-handle API: `ftlAlloc*`, `ftlBuffer`/`ftlString`, `ftlVector`/`ftlHashMap`/`ftlRingBuffer`, `ftlCrypto*`, `ftlNetServer`/`ftlNetConnect`/`ftlNetPacket`, `ftlWorkerPool`/`ftlMutex`/`ftlThread`, `ftlOsPlatform`/`ftlOsNetServer`, `ftlFs*`; pure-C smoke `Tests/CApiTest.c`, demo `Examples/C-api/demo.c` |
+| **OSDev HAL** | `osdev/backend.hpp`, `host_backend.hpp`, `net.hpp`, `net_facade.hpp` (`ftl::osdev`) | Function-pointer tables `allocOps/syncOps/threadOps/timeOps/consoleOps/netDriverOps`, `backend`, `makeHostBackend()` (hosted), `makeFreestandingBackend(arena, bytes, time)`, freestanding framed `netServer`/`netFacade` over `tx/rx/poll/close` with endpoint + CRC32 validation and fixed buffers |
 
 ## Minimal usage patterns
 
@@ -546,6 +551,8 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
   Near-parity controls (lock-free rings, mutex, bitmap, IRQ log, cache chase,
   wire codec) land ~0.95–1.05× on a noisy host; strict freestanding codec is
   1.029× Clang / 1.388× GCC. Average speedup is the target, not every-case wins.
+
+- **v0.6.1 API expansion (2026-12-30):** replaced the stub `core/net_facade.hpp`/`mt_facade.hpp` with real TCP/UDP/IPC packet-session and worker-pool facades; added `hl.hpp`/`hf.hpp`, full `C-api/` C11 ABI + `ftl_c` static target, OSDev HAL backend tables and driver-bound freestanding network; `ftl.hpp` includes the new facades. New tests: `net_facade_test`, `mt_facade_test`, `osdev_backend_test`, `hl_hf_test`, `c_api_test`; examples `c_api_demo`, `oop_network`. Verified GCC/Clang Release + GCC Debug + ASan/UBSan + TSan; `no_crt_audit` is skipped for sanitizer-flag builds (sanitizers inject init/fini arrays).
 
 ## Pitfalls checklist before editing
 

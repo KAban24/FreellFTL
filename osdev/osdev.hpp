@@ -12,6 +12,13 @@
 #include "random.hpp"
 #include "scheduler.hpp"
 #include "ramfs.hpp"
+#include "backend.hpp"
+#include "net.hpp"
+#include "net_facade.hpp"
+
+#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+#include "host_backend.hpp"
+#endif
 
 namespace ftl::osdev {
 

@@ -330,6 +330,11 @@ void MtDebugReportLeaks() noexcept {
     gMtDebugHeap.report_leaks();
 }
 
+AllocStats MtDebugStats() noexcept {
+    LockGuard<Mutex> guard(gMtDebugMutex);
+    return gMtDebugHeap.stats();
+}
+
 #else
 
 // The 128-byte header places large user data at a different page offset than
