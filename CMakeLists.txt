@@ -287,7 +287,8 @@ if(FTL_BUILD_TESTS)
                      COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/Tests/audit_core_no_sf.sh)
         endif()
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/audit_no_crt.sh
-           AND NOT FTL_ENABLE_SANITIZERS AND NOT FTL_SAFETY_COMPILE)
+           AND NOT FTL_ENABLE_SANITIZERS AND NOT FTL_SAFETY_COMPILE
+           AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
             add_test(NAME no_crt_audit
                      COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/Tests/audit_no_crt.sh
                              $<TARGET_FILE:ftl_core> $<TARGET_FILE:ftl>)
