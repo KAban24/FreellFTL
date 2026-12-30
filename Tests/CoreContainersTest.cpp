@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
+#if defined(__unix__) || defined(__APPLE__)
+#  include <sys/mman.h>
+#  include <unistd.h>
+#endif
 
 namespace {
 
@@ -2377,6 +2381,81 @@ void TestPtr() {
     }
 }
 
+void TestCStringPageBoundary() {
+#if defined(__unix__) || defined(__APPLE__)
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) {
+        return;
+    }
+    const ftl::Size pageSize = static_cast<ftl::Size>(page);
+    void* mapping = mmap(nullptr, pageSize * 2u,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(mapping != MAP_FAILED);
+    char* base = static_cast<char*>(mapping);
+    CHECK(mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
+    const ftl::Size lengths[] = {
+        16u, 31u, 32u, 33u, 40u, 47u, 63u, 64u, 65u, 79u, 95u, 111u, 127u,
+        128u, 255u, 1023u, 4095u,
+    };
+    for (ftl::Size len : lengths) {
+        if (len + 1u >= pageSize) {
+            continue;
+        }
+        for (ftl::Size tail : {0u, 8u, 16u, 32u, 64u}) {
+            if (len + 1u + tail >= pageSize) {
+                continue;
+            }
+            char* start = base + pageSize - len - 1u - tail;
+            std::memset(start, 'x', len);
+            start[len] = '\0';
+            CHECK(ftl::cstr::Len(start) == len);
+#if defined(__x86_64__) && defined(__SSE2__) && \
+    !defined(FTL_SIMD_DISABLE_SSE2) && !defined(FTL_CSTR_SANITIZED) && \
+    (defined(__GNUC__) || defined(__clang__))
+            CHECK(ftl::cstr::LenSse2(start) == len);
+#endif
+        }
+    }
+    CHECK(munmap(mapping, pageSize * 2u) == 0);
+#endif
+}
+
+void TestHashSpread() {
+    bool seen[1024] = {};
+    ftl::Size distinct = 0;
+    for (ftl::Uint64 i = 0; i < 1000; ++i) {
+        const ftl::Size bucket = static_cast<ftl::Size>(
+            ftl::hash<ftl::Uint64>{}(i * 4u)) & 1023u;
+        if (!seen[bucket]) {
+            seen[bucket] = true;
+            ++distinct;
+        }
+    }
+    CHECK(distinct > 500);
+
+    for (ftl::Size i = 0; i < 1024; ++i) {
+        seen[i] = false;
+    }
+    distinct = 0;
+    for (ftl::Uint64 i = 0; i < 1000; ++i) {
+        const ftl::Size bucket = static_cast<ftl::Size>(
+            ftl::hash<ftl::Uint64>{}(i * 65536u)) & 1023u;
+        if (!seen[bucket]) {
+            seen[bucket] = true;
+            ++distinct;
+        }
+    }
+    CHECK(distinct > 500);
+
+    const ftl::Size block = ftl::hash<ftl::Uint64>{}(1024u);
+    for (ftl::Uint64 offset = 1; offset < 4; ++offset) {
+        const ftl::Size next =
+            ftl::hash<ftl::Uint64>{}(1024u + offset);
+        CHECK((block ^ next) < 4u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2389,6 +2468,8 @@ int main() {
     TestOptional();
     TestRingBuffer();
     TestPtr();
+    TestHashSpread();
+    TestCStringPageBoundary();
     std::printf("Core containers tests passed\n");
     return 0;
 }

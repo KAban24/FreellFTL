@@ -21,14 +21,11 @@ namespace ftl::cstr {
 #  endif
 #endif
 
-inline Size Len(const char* text) noexcept {
-    if (text == nullptr) {
-        return 0;
-    }
 #if (defined(__GNUC__) || defined(__clang__)) && \
     defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
     (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && \
     !defined(FTL_CSTR_SANITIZED)
+inline Size LenScalar(const char* text) noexcept {
     Size length = 0;
     for (;;) {
         const char* cursor = text + length;
@@ -49,6 +46,89 @@ inline Size Len(const char* text) noexcept {
         }
         length += 8u;
     }
+}
+#  if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2)
+__attribute__((noinline))
+inline Size LenSse2(const char* text) noexcept {
+    typedef char FtlCStrVec16 __attribute__((vector_size(16)));
+    const FtlCStrVec16 zeros = {};
+    const UintPtr raw = reinterpret_cast<UintPtr>(text);
+    UintPtr aligned = raw & ~static_cast<UintPtr>(15u);
+    const unsigned lead = static_cast<unsigned>(raw - aligned);
+    FtlCStrVec16 block;
+    __builtin_memcpy(&block, reinterpret_cast<const void*>(aligned),
+                     sizeof(block));
+    Uint32 mask = static_cast<Uint32>(
+        __builtin_ia32_pmovmskb128(block == zeros));
+    if (lead != 0u) {
+        mask &= ~((1u << lead) - 1u);
+    }
+    if (mask != 0u) {
+        return static_cast<Size>(aligned +
+                                 static_cast<UintPtr>(__builtin_ctz(mask)) -
+                                 raw);
+    }
+    Size length = 16u - lead;
+    aligned += 16u;
+    for (;;) {
+        // Do not issue a 64-byte batch across a 4 KiB boundary: the next
+        // page may be unmapped even when NUL is inside the first block.
+        if ((aligned & 4095u) > (4096u - 64u)) {
+            FtlCStrVec16 b0;
+            __builtin_memcpy(&b0, reinterpret_cast<const void*>(aligned), 16);
+            const Uint32 m0 = static_cast<Uint32>(
+                __builtin_ia32_pmovmskb128(b0 == zeros));
+            if (m0 != 0u) {
+                return length + static_cast<Size>(__builtin_ctz(m0));
+            }
+            length += 16u;
+            aligned += 16u;
+            continue;
+        }
+        FtlCStrVec16 b0, b1, b2, b3;
+        __builtin_memcpy(&b0, reinterpret_cast<const void*>(aligned), 16);
+        __builtin_memcpy(&b1, reinterpret_cast<const void*>(aligned + 16u), 16);
+        __builtin_memcpy(&b2, reinterpret_cast<const void*>(aligned + 32u), 16);
+        __builtin_memcpy(&b3, reinterpret_cast<const void*>(aligned + 48u), 16);
+        const Uint32 m0 = static_cast<Uint32>(
+            __builtin_ia32_pmovmskb128(b0 == zeros));
+        const Uint32 m1 = static_cast<Uint32>(
+            __builtin_ia32_pmovmskb128(b1 == zeros));
+        const Uint32 m2 = static_cast<Uint32>(
+            __builtin_ia32_pmovmskb128(b2 == zeros));
+        const Uint32 m3 = static_cast<Uint32>(
+            __builtin_ia32_pmovmskb128(b3 == zeros));
+        if ((m0 | m1 | m2 | m3) != 0u) {
+            if (m0 != 0u) return length + static_cast<Size>(__builtin_ctz(m0));
+            if (m1 != 0u) return length + 16u + static_cast<Size>(__builtin_ctz(m1));
+            if (m2 != 0u) return length + 32u + static_cast<Size>(__builtin_ctz(m2));
+            return length + 48u + static_cast<Size>(__builtin_ctz(m3));
+        }
+        length += 64u;
+        aligned += 64u;
+    }
+}
+#  endif
+#endif
+
+inline Size Len(const char* text) noexcept {
+    if (text == nullptr) {
+        return 0;
+    }
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && \
+    !defined(FTL_CSTR_SANITIZED)
+#  if defined(FTL_MEM_HAS_AVX2)
+    if (mem::detail::Avx2Supported()) {
+        return mem::detail::CStringLengthAvx2(text);
+    }
+#  endif
+#  if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2)
+    return LenSse2(text);
+#  else
+    return LenScalar(text);
+#  endif
 #else
     Size length = 0;
     while (text[length] != '\0') {

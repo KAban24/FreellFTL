@@ -295,7 +295,8 @@ void RunEcho(const char* name) {
     Address local;
     CHECK(listener.LocalAddress(&local).Ok());
     const Address target = Address::LoopbackIpv4(local.Port());
-    CHECK(reactor.Add(listener.Native(), Interest::Readable, ReactorToken(1)) ==
+    CHECK(reactor.Add(static_cast<ReactorFd>(listener.Native()), Interest::Readable,
+                      ReactorToken(1)) ==
           ReactorError::None);
 
     EchoConn conns[kEchoSlots];
@@ -309,7 +310,7 @@ void RunEcho(const char* name) {
         if (!conn.Active) {
             return;
         }
-        (void)reactor.Remove(conn.Sock.Native());
+        (void)reactor.Remove(static_cast<ReactorFd>(conn.Sock.Native()));
         (void)conn.Sock.Close();
         conn.Active = false;
         conn.PeerClosed = false;
@@ -325,7 +326,7 @@ void RunEcho(const char* name) {
         if (!conn.Active || conn.Current == interest) {
             return;
         }
-        if (reactor.Modify(conn.Sock.Native(), interest,
+        if (reactor.Modify(static_cast<ReactorFd>(conn.Sock.Native()), interest,
                            ReactorToken(100 + static_cast<u64>(slot))) ==
             ReactorError::None) {
             conn.Current = interest;
@@ -494,7 +495,7 @@ void RunEcho(const char* name) {
                     ++accepted;
                     ++activeCount;
                     if (reactor.Add(
-                            conn.Sock.Native(), Interest::Readable,
+                            static_cast<ReactorFd>(conn.Sock.Native()), Interest::Readable,
                             ReactorToken(100 + static_cast<u64>(slot))) !=
                         ReactorError::None) {
                         CloseConn(slot);
@@ -628,7 +629,7 @@ void RunUringDirect() {
     });
     alignas(8) u8 addressBuffer[128] = {};
     u32 addressLength = sizeof(addressBuffer);
-    CHECK(acceptRing.SubmitAccept(listener.Native(), addressBuffer,
+    CHECK(acceptRing.SubmitAccept(static_cast<ReactorFd>(listener.Native()), addressBuffer,
                                   &addressLength, 0, 0x444u) ==
           ReactorError::None);
     completion = acceptRing.WaitCompletion(1500);

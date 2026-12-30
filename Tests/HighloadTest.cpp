@@ -18,13 +18,13 @@
 inline int pipe(int fds[2]) noexcept {
     return ::_pipe(fds, 4096, _O_BINARY);
 }
-inline int read(int fd, void* buffer, unsigned count) noexcept {
+inline int read(int fd, void* buffer, unsigned count) {
     return ::_read(fd, buffer, count);
 }
-inline int write(int fd, const void* buffer, unsigned count) noexcept {
+inline int write(int fd, const void* buffer, unsigned count) {
     return ::_write(fd, buffer, count);
 }
-inline int close(int fd) noexcept { return ::_close(fd); }
+inline int close(int fd) { return ::_close(fd); }
 #else
 #  include <dirent.h>
 #endif

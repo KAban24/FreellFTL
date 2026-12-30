@@ -44,8 +44,8 @@ private:
     };
 
     struct HeapHeader {
-        Uint64 Magic;
-        Size Capacity;
+        Uint32 Magic;
+        Uint32 Capacity;
     };
 
     union Storage {
@@ -57,8 +57,8 @@ private:
                   "string heap fields must fit in 16 bytes");
     static_assert(FTL_OFFSETOF(HeapFields, Tag) == 15,
                   "string heap tag must live at byte 15");
-    static_assert(sizeof(HeapHeader) == 16,
-                  "string heap header must be 16 bytes");
+    static_assert(sizeof(HeapHeader) == 8,
+                  "string heap header must be 8 bytes");
     static_assert(sizeof(Storage) == 16, "string storage must be 16 bytes");
 
 public:
@@ -161,7 +161,7 @@ public:
 
     Size capacity() const noexcept {
         if (IsHeap()) {
-            return GetHeapHeader()->Capacity;
+            return static_cast<Size>(GetHeapHeader()->Capacity);
         }
         return kInlineCapacity;
     }
@@ -182,12 +182,12 @@ public:
         return IsHeap() ? Storage_.Heap_.Data : Storage_.Inline_;
     }
 
-    void clear() noexcept {
+    FTL_CORE_STRING_ALWAYS_INLINE void clear() noexcept {
         if (IsHeap()) {
             Storage_.Heap_.Size = 0;
             Storage_.Heap_.Data[0] = '\0';
         } else {
-            Zero16(Storage_.Inline_);
+            Storage_.Inline_[0] = '\0';
         }
     }
 
@@ -721,7 +721,7 @@ private:
             reinterpret_cast<const char*>(match) - bytes);
     }
 
-    static constexpr Uint64 kHeapMagic = 0x5346545354524E47ULL;
+    static constexpr Uint32 kHeapMagic = 0x5354524Eu;
     static constexpr Uint64 kLowByteMasks[9] = {
         0ULL,
         0x00000000000000FFULL,
@@ -1011,24 +1011,28 @@ private:
         Zero16(Storage_.Inline_);
     }
 
-    void SetHeap(char* heapData, Size length) noexcept {
-        HeapFields fields{};
-        fields.Data = heapData;
-        fields.Size = static_cast<Uint32>(length);
-        fields.Tag = kHeapTag;
-        Storage_.Heap_ = fields;
+    FTL_CORE_STRING_ALWAYS_INLINE void SetHeap(char* heapData,
+                                               Size length) noexcept {
+        Storage_.Heap_.Data = heapData;
+        Storage_.Heap_.Size = static_cast<Uint32>(length);
+        Storage_.Heap_.Tag = kHeapTag;
     }
 
-    FTL_CORE_STRING_NOINLINE void InitCopyFromHeap(
+    FTL_CORE_STRING_ALWAYS_INLINE void InitCopyFromHeap(
         const string& other) noexcept {
-        const Size length = other.size();
+        const HeapFields fields = other.Storage_.Heap_;
+        const Size length = static_cast<Size>(fields.Size);
+        const Uint8* raw = reinterpret_cast<const Uint8*>(fields.Data) -
+                           sizeof(HeapHeader);
+        const HeapHeader* header = reinterpret_cast<const HeapHeader*>(
+            static_cast<const void*>(raw));
         char* newData = nullptr;
-        if (!AllocHeapBlock(other.capacity(), &newData)) {
+        if (!AllocHeapBlock(static_cast<Size>(header->Capacity), &newData)) {
             ResetInlineEmpty();
             return;
         }
         if (length != 0) {
-            ftl::mem::Copy(newData, other.data(), length);
+            ftl::mem::Copy(newData, fields.Data, length);
         }
         newData[length] = '\0';
         SetHeap(newData, length);
@@ -1115,10 +1119,9 @@ private:
         }
         HeapHeader* header = static_cast<HeapHeader*>(raw);
         header->Magic = kHeapMagic;
-        header->Capacity = blockCapacity;
+        header->Capacity = static_cast<Uint32>(blockCapacity);
         Uint8* bytes = static_cast<Uint8*>(raw);
         char* newData = reinterpret_cast<char*>(bytes + headerBytes);
-        newData[0] = '\0';
         *outData = newData;
         return true;
     }
@@ -1175,8 +1178,8 @@ private:
         InitFromBytesSlow(text, length);
     }
 
-    FTL_CORE_STRING_NOINLINE void InitFromBytesSlow(const char* text,
-                                                    Size length) noexcept {
+    FTL_CORE_STRING_ALWAYS_INLINE void InitFromBytesSlow(const char* text,
+                                                         Size length) noexcept {
         if (text == nullptr || length == 0) {
             ResetInlineEmpty();
             return;
@@ -1276,6 +1279,11 @@ private:
                         return AppendBytesSlow(bytes, length, knownNoNul);
                     }
                 }
+                if (Storage_.Inline_[0] == '\0') {
+                    ftl::mem::StoreU64(Storage_.Inline_, chunk);
+                    ftl::mem::StoreU64(Storage_.Inline_ + 8, 0);
+                    return true;
+                }
                 const Uint64 low = ftl::mem::LoadU64(Storage_.Inline_);
                 const Uint64 high =
                     ftl::mem::LoadU64(Storage_.Inline_ + 8);
@@ -1317,6 +1325,11 @@ private:
                          kLowByteMasks[length - 8u]) != 0) {
                         return AppendBytesSlow(bytes, length, knownNoNul);
                     }
+                }
+                if (Storage_.Inline_[0] == '\0') {
+                    ftl::mem::StoreU64(Storage_.Inline_, chunkLow);
+                    ftl::mem::StoreU64(Storage_.Inline_ + 8, chunkHigh);
+                    return true;
                 }
                 const Uint64 low = ftl::mem::LoadU64(Storage_.Inline_);
                 const Uint64 high =

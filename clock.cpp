@@ -118,8 +118,9 @@ u64 TicksToNsScaled(u64 ticks, u64 scale, u64 frequencyHz) noexcept {
 #if defined(__SIZEOF_INT128__)
     if (scale != 0u) {
         __extension__ typedef unsigned __int128 U128;
+        const U128 half = static_cast<U128>(1) << (kClockScaleShift - 1u);
         return static_cast<u64>(
-            (static_cast<U128>(ticks) * scale) >> kClockScaleShift);
+            (static_cast<U128>(ticks) * scale + half) >> kClockScaleShift);
     }
 #else
     (void)scale;
@@ -146,18 +147,8 @@ void SortRates(double* rates, u32 count) noexcept {
 
 } // namespace
 
-HwClock::HwClock() noexcept
-    : Lock_(),
-      FrequencyHz_(0),
-      Scale_(0),
-      OverheadTicks_(0),
-      CalibrationNs_(0),
-      SpreadPpm_(0),
-      SampleCount_(0),
-      Flags_(0) {}
-
 HwClock& HwClock::Instance() noexcept {
-    static HwClock instance;
+    static constinit HwClock instance;
     return instance;
 }
 
@@ -349,7 +340,7 @@ u64 HwClock::NowTicks() const noexcept {
     }
     const u32 flags = Flags_.load(ftl::mt::MemoryOrder::Acquire);
     if ((flags & kFlagHardware) != 0) {
-        return ReadHardwareSerialized();
+        return ReadHardwareFast();
     }
     return SteadyNowNs();
 }

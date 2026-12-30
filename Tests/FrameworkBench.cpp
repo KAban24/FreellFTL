@@ -18,6 +18,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -250,7 +251,7 @@ void BenchHashMap() {
 
 void BenchSharedPtr() {
     const std::size_t ops = 3000000;
-    ftl::sf::SharedPtr<ftl::sf::u64> sfOwner = ftl::sf::make_shared<ftl::sf::u64>(123);
+    ftl::sf::SharedPtr<ftl::sf::u64> sfOwner = ftl::sf::make_shared<ftl::sf::u64>(123u);
     std::shared_ptr<std::uint64_t> stlOwner =
         std::make_shared<std::uint64_t>(123);
     const double sfNs = MeasureNsPerOp(ops, [&]() {
@@ -287,10 +288,10 @@ void BenchScheduler() {
     const double ns = MeasureNsPerOp(tasks, [&]() {
         for (std::size_t i = 0; i < tasks; ++i) {
             while (!scheduler.Submit(ftl::sf::Scheduler::Task{increment, &context})) {
-                ftl::sf::Scheduler::Stats stats = scheduler.GetStats();
-                if (stats.QueueDepth == 0) {
+                if (!scheduler.IsRunning()) {
                     std::abort();
                 }
+                std::this_thread::yield();
             }
         }
         if (!scheduler.WaitIdle()) {

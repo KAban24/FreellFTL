@@ -821,11 +821,11 @@ inline bool ValidateSmallPointer(const void* pointer, UintPtr base, Size extent,
     if (capacity == 0 || relative >= capacity * blockSize) {
         return false;
     }
-    if ((blockSize & (blockSize - 1)) == 0) {
-        if ((relative & (blockSize - 1)) != 0) {
-            return false;
-        }
-    } else if ((relative % blockSize) != 0) {
+    const Size quotient = static_cast<Size>(
+        (static_cast<Uint64>(relative) *
+         static_cast<Uint64>(ftl::detail::kClassReciprocalMap.Values[cls])) >>
+        32u);
+    if (relative != quotient * blockSize) {
         return false;
     }
     *outSegment = segment;
@@ -1016,9 +1016,12 @@ inline void dealloc(void* pointer) noexcept {
 #endif
 }
 
-// Live-pointer queries. Release builds reject structurally invalid pointers
-// (foreign, interior, misaligned, uncarved) without dereferencing them, but
-// free-slot/double-free liveness tracking is only guaranteed in debug builds.
+// Live-pointer queries. Release builds reject foreign, out-of-range and
+// misaligned pointers without dereferencing them. Without a per-block live
+// bitmap, an aligned address of another slot in the same small segment is
+// structurally indistinguishable from a live block; free-slot/double-free
+// liveness tracking is only guaranteed in debug builds. Free only pointers
+// returned by alloc.
 [[nodiscard]] inline Size usable_size(const void* pointer) noexcept {
 #if FTL_ALLOC_DEBUG
     return detail::MtDebugUsableSize(pointer);

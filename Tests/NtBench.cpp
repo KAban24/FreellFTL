@@ -167,7 +167,7 @@ double BestParallelSeconds(int threadCount, Function&& function,
     return best;
 }
 
-void PrintWinnerRatio(const char* label, double libcNs, double rawNs) {
+[[maybe_unused]] void PrintWinnerRatio(const char* label, double libcNs, double rawNs) {
     const double ratio = libcNs > 0.0 ? rawNs / libcNs : 0.0;
     std::printf("%-34s %10.2f %10.2f %9.2fx %s\n", label, libcNs, rawNs,
                 ratio, rawNs < libcNs ? "raw faster" : "libc faster");
@@ -658,11 +658,10 @@ int main() {
         std::printf("NtBench: CPU affinity unavailable; running unpinned\n");
     }
 
-    SyscallBenchResults syscallResults;
 #if FTL_NT_LINUX
+    SyscallBenchResults syscallResults;
     BenchSyscalls(syscallResults);
 #else
-    (void)syscallResults;
     std::printf(
         "\n== raw Linux syscall comparison skipped on this platform ==\n");
 #endif

@@ -464,7 +464,7 @@ GCC 16.2.1, `-O3 -DNDEBUG`, 7 trials, pinned to CPU 23, same harness/checksums b
 
 Checksums: `0x11ac4db062cc2985`, `0xa60fa20495e644f6`, `0x2454123b14687acd`, `0x621f1929db95c2c5`.
 
-GCC 12.2.0 container run after review fixes (`-O3 -DNDEBUG`, 5 trials, same checksums): collision **8.907** vs STL 19.666; churn **30.568** vs 39.108; vector_48b **3.109** vs 3.462; sso_string **127.375** vs 136.398. Earlier independent baselines (GCC 12, collision/churn/vector/sso) are fixed by tombstone-free backward-shift hash deletion with a 1-bit occupancy bitmap and 1-multiply Murmur-style mixing, 3-pointer vector layout with noinline growth helpers and split size-mode slow paths, and branchless/SWAR/SSE2 SSO string paths with AVX2 substring/byte search. GCC16 `sso_string_torture` stays within ~2% of STL; GCC12 is faster.
+GCC 12.2.0 container run after review fixes (`-O3 -DNDEBUG`, 5 trials, same checksums): collision **8.907** vs STL 19.666; churn **30.568** vs 39.108; vector_48b **3.109** vs 3.462; sso_string **127.375** vs 136.398. Earlier independent baselines (GCC 12, collision/churn/vector/sso) are fixed by tombstone-free backward-shift hash deletion with a 1-bit occupancy bitmap and fast multiply/xor hash mixing, 3-pointer vector layout with noinline growth helpers and split size-mode slow paths, and branchless/SWAR/SSE2 SSO string paths with AVX2 substring/byte search. GCC16 `sso_string_torture` stays within ~2% of STL; GCC12 is faster.
 
 `vector_churn_48b` also exposed a 4K store-to-load aliasing pathology in the `-Os` path: small-segment data starts at page offset `0x40`, while the 80-byte `MtLargeHeader` placed large data at `0x50`, making `rep movsl` relocation loops ~6× slower. The header is now 128-byte aligned to avoid that page-offset collision.
 
@@ -639,6 +639,7 @@ Final tree checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
 - **Extreme suite:** all 33 cases pass with identical checksums across GCC/Clang O3, GCC LTO, GCC `-Os`, Clang `-Oz` (each mean ≥1.5× threshold), SF LIGHT/MEDIUM/HARD, ASan+UBSan smoke cases, TSan smoke cases and GCC+Clang freestanding probes. Reproduce with `sh Tools/run_extreme_matrix.sh all`.
 - **No-STL audit:** `sh Tests/audit_no_stl.sh` passes (zero `std::` and forbidden standard headers outside `Tests/` and opt-in `Bridge/*`; library/app code cannot include Bridge; freestanding core object with zero undefined libc symbols).
 - **Core no-SF audit:** `sh Tests/audit_core_no_sf.sh` passes (GCC+Clang): `ftl.hpp` dependency graph has zero root SF headers, core probe links only `allocator.cpp mt.cpp` and has zero SF symbols. Core tests (`core_containers_test`, `core_network_test`, `core_crypto_test`, `random_test`, `convert_test`, `time_sleep_test`) link only `ftl_core`.
+- **No-CRT audit:** `sh Tests/audit_no_crt.sh build/libftl_core.a build/libftl.a` (CTest `no_crt_audit`) verifies no `__cxa_*`, `__dso_handle`, `_Unwind*`, `__gxx_personality*`, static initializer sections or `std::` symbols in the static libraries, and compiles freestanding `allocator.cpp` (`-DFTL_ALLOC_FREESTANDING -ffreestanding`) with zero undefined symbols on GCC and Clang.
 - **Platform cross-target probes:** `sh Tools/platform_matrix.sh` passes Linux x86-64/aarch64/armv7/riscv64, Android aarch64/armv7, wasm32 and Darwin x86-64/arm64 freestanding syntax checks, ARM64 kernel-header syntax (`FTL_SYS_FREESTANDING -DFTL_ALLOC_FREESTANDING -DFTL_ENTRY_KERNEL_MODULE -D__KERNEL__`), and compiles/runs a bounded freestanding clock probe with GCC and Clang. Runtime verified on Linux x86-64 only; see `STRESS_REPORT.md` section 9 for limits.
 - **Crypto:** `CryptoVectorTest` 172,304 checks; `CryptoTest` 13,035; `CryptoAdvancedTest` 5,032; `python3 Tests/crypto_reference_check.py` passes; forced-software-AES and scalar fallback builds pass.
 - **Examples/site smoke:** `QuickStart`, `MiniGame --smoke`, `LocalhostDemo --smoke`, `HighloadTest`, `ReactorTest`, `LayerAdviceTest` and site server routes (`/`, `/docs.html`, `/benchmarks.html`, `/lab.html`, `/api/health`, `/api/benchmarks`, `/api/roadmap`) — pass (site smoke rerun for this tree).
@@ -674,7 +675,7 @@ CI workflows: `.github/workflows/ci.yml` (GCC/Clang Debug/Release, CTest, quicks
 | Utilities | `ftl::random<T>`, `ftl::rng`, `ftl::conv`, `ftl::time` | `random.hpp`, `convert.hpp`, `time.hpp` |
 | Console/FS/mmap | `ftl`, `ftl::fs` | `console.hpp/.cpp`, `filesystem.hpp/.cpp`, `mmap.hpp/.cpp` |
 | Site | — | `site/` (92-page bilingual EN/RU docs, benchmarks, 3D lab, roadmap, community, FTL HTTP server on core `ftl::net::HighloadServer`, zero comments, no external CDN) |
-| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (48 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
+| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (50 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
 
 `FOR_LLM.md` is a compact token-efficient contract for AI agents working on the repository.
 
@@ -730,7 +731,7 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`
 
 ## v0.6.1-beta updates
 
-- Completed Windows portability: MinGW-w64 cross-build is clean (zero errors and warnings across all targets). Runtime tests remain Linux-only; the Windows result is compile-verified, not runtime-verified.
+- Completed Windows portability: MinGW-w64 cross-build (GCC and Clang 23) is clean (zero errors and warnings across all targets). Runtime tests remain Linux-only; the Windows result is compile-verified, not runtime-verified.
 - MSVC paths are guarded (`/EHs-c-`, `/GR-`, `__fastfail` trap, builtin integer fallbacks, dllimport guards for the static CRT) and statically analyzed, but not yet compiled or tested on an MSVC host.
 - Windows hardening details: `_WIN32` errno/syscall tables, reactor backend stubs for non-Linux, shared atomic load/store helpers, `ws2_32` link on MinGW, project-wide `-fno-exceptions -fno-rtti` in CMake, and fork-free child-process re-exec in platform tests for MinGW.
 - Benchmark suite stabilization: CPU topology pinning with SMT sibling pairs, RAII affinity restore per case, ring benchmark split into SPSC and MPSC variants (34 cases), median and min statistics.

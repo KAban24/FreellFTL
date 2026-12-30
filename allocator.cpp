@@ -761,11 +761,7 @@ void* GrowLargeMapping(State& state, LargeHeader* header, Size newLive,
 
 } // namespace detail
 
-Heap::Heap() noexcept {
-    mem::Zero(&State_, sizeof(State_));
-}
-
-Heap::Heap(const HeapConfig& config) noexcept {
+detail::HeapCore::HeapCore(const HeapConfig& config) noexcept {
     mem::Zero(&State_, sizeof(State_));
     State_.ArenaBytes = config.ArenaBytes;
     State_.LargeSlack = config.LargeSlackBytes;
@@ -773,13 +769,7 @@ Heap::Heap(const HeapConfig& config) noexcept {
     State_.LargeCacheLimit = config.LargeCacheBytes;
 }
 
-Heap::~Heap() noexcept {
-    if (!State_.Immortal) {
-        ReleaseAll();
-    }
-}
-
-void Heap::EnsurePlatform() noexcept {
+void detail::HeapCore::EnsurePlatform() noexcept {
     if (State_.PlatformReady) {
         return;
     }
@@ -827,7 +817,7 @@ void Heap::EnsurePlatform() noexcept {
     State_.PlatformReady = true;
 }
 
-bool Heap::AddArena() noexcept {
+bool detail::HeapCore::AddArena() noexcept {
     EnsurePlatform();
     if (!State_.PlatformReady) {
         return false;
@@ -906,7 +896,7 @@ bool Heap::AddArena() noexcept {
     return false;
 }
 
-detail::Segment* Heap::CarveSegment(Uint32 cls) noexcept {
+detail::Segment* detail::HeapCore::CarveSegment(Uint32 cls) noexcept {
     EnsurePlatform();
     if (!State_.PlatformReady) {
         return nullptr;
@@ -952,7 +942,7 @@ detail::Segment* Heap::CarveSegment(Uint32 cls) noexcept {
     return segment;
 }
 
-void* Heap::Refill(Uint32 cls) noexcept {
+void* detail::HeapCore::Refill(Uint32 cls) noexcept {
     detail::ClassState& state = State_.Classes[cls];
     const Size blockSize = detail::kClassSizes[cls];
     if (state.Bump != state.BumpEnd) {
@@ -972,7 +962,7 @@ void* Heap::Refill(Uint32 cls) noexcept {
     return first;
 }
 
-void* Heap::AllocLarge(Size size, Size alignment) noexcept {
+void* detail::HeapCore::AllocLarge(Size size, Size alignment) noexcept {
     EnsurePlatform();
     if (!State_.PlatformReady) {
         return nullptr;
@@ -1169,7 +1159,7 @@ void* Heap::AllocLarge(Size size, Size alignment) noexcept {
     return reinterpret_cast<void*>(user);
 }
 
-void Heap::DeallocLarge(void* pointer) noexcept {
+void detail::HeapCore::DeallocLarge(void* pointer) noexcept {
     if (pointer == nullptr) {
         return;
     }
@@ -1198,7 +1188,7 @@ void Heap::DeallocLarge(void* pointer) noexcept {
                             header->Reserved);
 }
 
-void* Heap::ReallocSlow(void* pointer, Size old_size, Size new_size) noexcept {
+void* detail::HeapCore::ReallocSlow(void* pointer, Size old_size, Size new_size) noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
     bool small = false;
     detail::Segment* segment = nullptr;
@@ -1286,7 +1276,7 @@ void* Heap::ReallocSlow(void* pointer, Size old_size, Size new_size) noexcept {
     return replacement;
 }
 
-void* Heap::ReallocInPlaceSlow(void* pointer, Size new_size) noexcept {
+void* detail::HeapCore::ReallocInPlaceSlow(void* pointer, Size new_size) noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
     bool small = false;
     detail::Segment* segment = nullptr;
@@ -1338,7 +1328,7 @@ void* Heap::ReallocInPlaceSlow(void* pointer, Size new_size) noexcept {
     return moved;
 }
 
-bool Heap::IsSmallSlow(const void* pointer) const noexcept {
+bool detail::HeapCore::IsSmallSlow(const void* pointer) const noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
     for (const detail::Arena* arena = State_.Arenas; arena != nullptr;
          arena = arena->Next) {
@@ -1350,7 +1340,7 @@ bool Heap::IsSmallSlow(const void* pointer) const noexcept {
     return false;
 }
 
-Size Heap::LargeUsableSize(const void* pointer) const noexcept {
+Size detail::HeapCore::LargeUsableSize(const void* pointer) const noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
     if (address < sizeof(detail::LargeHeader)) {
         return 0;
@@ -1367,7 +1357,7 @@ Size Heap::LargeUsableSize(const void* pointer) const noexcept {
     return header->Live - delta;
 }
 
-bool Heap::LargeOwns(const void* pointer) const noexcept {
+bool detail::HeapCore::LargeOwns(const void* pointer) const noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
     if (address < sizeof(detail::LargeHeader)) {
         return false;
@@ -1384,7 +1374,7 @@ bool Heap::LargeOwns(const void* pointer) const noexcept {
     return address - header->Base < header->Reserved;
 }
 
-void Heap::ReleaseAll() noexcept {
+void detail::HeapCore::ReleaseAll() noexcept {
     detail::LargeHeader* cached = State_.CachedLarge;
     while (cached != nullptr) {
         detail::LargeHeader* next = cached->Next;
@@ -1410,7 +1400,7 @@ void Heap::ReleaseAll() noexcept {
 
 #if FTL_ALLOC_DEBUG
 
-void* Heap::PrepareDebug(void* block, Uint32 cls, Size requested) noexcept {
+void* detail::HeapCore::PrepareDebug(void* block, Uint32 cls, Size requested) noexcept {
     detail::DebugHeader* header = static_cast<detail::DebugHeader*>(block);
     header->Magic = detail::kDebugLiveMagic;
     header->ClassIndex = cls;
@@ -1437,7 +1427,7 @@ void* Heap::PrepareDebug(void* block, Uint32 cls, Size requested) noexcept {
     return user;
 }
 
-void* Heap::AllocDebug(Size size, Size alignment) noexcept {
+void* detail::HeapCore::AllocDebug(Size size, Size alignment) noexcept {
     EnsurePlatform();
     if (!State_.PlatformReady) {
         return nullptr;
@@ -1480,7 +1470,7 @@ void* Heap::AllocDebug(Size size, Size alignment) noexcept {
     return PrepareDebug(block, cls, size);
 }
 
-void Heap::DeallocDebug(void* pointer) noexcept {
+void detail::HeapCore::DeallocDebug(void* pointer) noexcept {
     if (pointer == nullptr) {
         return;
     }
@@ -1614,7 +1604,7 @@ void Heap::DeallocDebug(void* pointer) noexcept {
                             header->Reserved);
 }
 
-void* Heap::ReallocDebug(void* pointer, Size old_size, Size new_size) noexcept {
+void* detail::HeapCore::ReallocDebug(void* pointer, Size old_size, Size new_size) noexcept {
     if (pointer == nullptr) {
         return AllocDebug(new_size, kAllocAlignment);
     }
@@ -1810,7 +1800,7 @@ void* Heap::ReallocDebug(void* pointer, Size old_size, Size new_size) noexcept {
     return replacement;
 }
 
-void* Heap::ReallocInPlaceDebug(void* pointer, Size new_size) noexcept {
+void* detail::HeapCore::ReallocInPlaceDebug(void* pointer, Size new_size) noexcept {
     if (pointer == nullptr) {
         return new_size != 0 ? AllocDebug(new_size, kAllocAlignment) : nullptr;
     }
@@ -1973,7 +1963,7 @@ void* Heap::ReallocInPlaceDebug(void* pointer, Size new_size) noexcept {
     return moved;
 }
 
-Size Heap::UsableSizeDebug(const void* pointer) const noexcept {
+Size detail::HeapCore::UsableSizeDebug(const void* pointer) const noexcept {
     if (pointer == nullptr) {
         return 0;
     }
@@ -2007,7 +1997,7 @@ Size Heap::UsableSizeDebug(const void* pointer) const noexcept {
     return header->Requested;
 }
 
-bool Heap::ValidateDebug() const noexcept {
+bool detail::HeapCore::ValidateDebug() const noexcept {
     if (!State_.PlatformReady) {
         return true;
     }
@@ -2344,7 +2334,7 @@ bool Heap::ValidateDebug() const noexcept {
     return true;
 }
 
-void Heap::ReportLeaksDebug() const noexcept {
+void detail::HeapCore::ReportLeaksDebug() const noexcept {
     Size count = 0;
     for (const detail::DebugHeader* header = State_.LiveSmall;
          header != nullptr; header = header->LeakNext) {
@@ -2384,7 +2374,7 @@ namespace alloc_abi_debug {
 #else
 namespace alloc_abi_release {
 #endif
-constinit DefaultHeapBox gDefaultHeapBox;
+constinit HeapCore gDefaultHeap;
 }
 }
 #endif

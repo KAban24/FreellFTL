@@ -401,7 +401,7 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
 
 - Examples: `Examples/QuickStart.cpp`, `Examples/Calculator.cpp` (expression REPL/parser; `--smoke`/`--eval`/`--bench`), `Examples/Battleship.cpp` (console game; `--smoke`/`--bench N`). STL game baseline `Tests/BattleshipStl.cpp`.
 - Stress/Safety compare: `Tests/StressCompare.cpp` (`-DSTRESS_VARIANT_CORE|SF|STL`, `-DSTRESS_LABEL=...`), `Tests/StressSafetyProbe.cpp` (`-DPROBE_FTL_CORE|PROBE_FTL_SF|PROBE_STL`), `Tests/StressCompare.rs` (uncompiled, rustc absent), report `STRESS_REPORT.md` (FTL core/SF tiers vs STL/hardened STL; honest caveats: FTL core ASan misses custom allocator redzones).
-- 47 CTest targets incl core (`core_containers_test`, `core_network_test`, `core_crypto_test`, `core_no_sf_audit`), `forensics_test`, `stl_bridge_test`, `freestanding_probe`, `platform_matrix_test` + `no_stl_audit` + `crypto_vector_test`; benchmarks:
+- 50 CTest targets incl core (`core_containers_test`, `core_network_test`, `core_crypto_test`, `core_no_sf_audit`), `forensics_test`, `stl_bridge_test`, `freestanding_probe`, `platform_matrix_test` + `no_stl_audit` + `no_crt_audit` + `crypto_vector_test`; benchmarks:
   `framework_bench`, `parallel_bench`, `math_bench`, `algorithms_bench`,
   `nt_bench`, `reactor_bench`.
 - `sh Tests/audit_no_stl.sh` (outside Tests/Bridge must be zero `std::`/std headers; library/app code must not include Bridge; freestanding core zero undefined libc symbols).
@@ -414,6 +414,10 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
 - `sh Tests/audit_core_no_sf.sh` (GCC+Clang): `ftl.hpp` graph zero SF
   headers/machinery; core probe links only `allocator.cpp mt.cpp` and has zero
   SF symbols. CMake targets: `ftl_core` release core, `ftl` SF layer on top.
+- `sh Tests/audit_no_crt.sh <ftl_core.a> <ftl.a>`: static archives free of
+  `__cxa_*`, `__dso_handle`, `_Unwind*`, `__gxx_personality*`, static init
+  sections and `std::` symbols; freestanding `allocator.cpp` compiles with zero
+  undefined symbols (GCC+Clang).
 - `python3 Tests/crypto_reference_check.py`.
 - Sanitizers: `-DFTL_ENABLE_SANITIZERS=ON` (ASan+UBSan); TSan separate flags,
   do not mix with ASan.
@@ -455,7 +459,7 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
   0.1 ns reporting (`%.3f` ns/op), median/p50/p99/p99.9/max over trials,
   optional per-op tail (`tail_count`, `p50/p99/p99.9/max`), bit-exact checksum
   and identical `ops` gate, JSON output. CLI:
-  `extreme_bench --trials 7 --suite <name> --case <name> --json out.json --mode LABEL [--require-mean 1.5 --require-min 1.0]`;
+  `extreme_bench --trials 15 --suite <name> --case <name> --json out.json --mode LABEL [--require-mean 1.5 --require-min 1.0]`;
   `--list`; `--allow-few-trials` only for development. CMake targets:
   `extreme_bench` (SF build with `FTL_BENCH_SF=1`) and `extreme_bench_core`
   (`ftl_core`). Matrix scripts: `Tools/run_extreme_matrix.sh`
@@ -560,7 +564,7 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
 - Benchmarks: one noisy host, same-process loopback for network; never present
   as hardware limits; include accepted/connected, RPS, p50/p99/p999, RSS, CPU.
 - Platform claims: Linux x86-64 runtime-verified. Windows x86-64 is
-  compile-verified only (MinGW-w64 cross-build, zero errors/warnings; runtime
+  compile-verified only (MinGW-w64 cross-build with GCC and Clang 23, zero errors/warnings; runtime
   tests Linux-only); MSVC is guarded and statically analyzed but not built.
 - Do not claim verified: macOS/BSD kqueue, Emscripten, lwIP, 32-bit,
   io_uring→epoll fallback branch, kernel `insmod`, external crypto audit.

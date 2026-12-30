@@ -17,7 +17,7 @@
 
 namespace {
 
-[[noreturn]] void FailCheck(const char* expression, const char* file, int line) {
+[[maybe_unused]] [[noreturn]] void FailCheck(const char* expression, const char* file, int line) {
     std::fprintf(stderr, "CHECK failed: %s (%s:%d)\n", expression, file, line);
     std::fflush(stderr);
     std::abort();

@@ -160,7 +160,7 @@ inline constexpr Size kDebugTail = 16;
 inline constexpr Size kClassSizes[] = {
     16,   32,   48,   64,   80,   96,   112,  128,
     144,  160,  176,  192,  208,  224,  240,  256,
-    288,  320,  352,  384,  416,  448,  480,  512,
+    272,  288,  320,  352,  384,  416,  448,  480,  512,
     576,  640,  704,  768,  832,  896,  960,  1024,
     1152, 1280, 1408, 1536, 1664, 1792, 1920, 2048,
     2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096,
@@ -194,6 +194,22 @@ constexpr ClassMap BuildClassMap() {
 }
 
 inline constexpr ClassMap kSizeClassMap = BuildClassMap();
+
+struct ClassReciprocalMap {
+    Uint32 Values[kNumClasses];
+};
+
+constexpr ClassReciprocalMap BuildClassReciprocalMap() {
+    ClassReciprocalMap map{};
+    for (Size i = 0; i < kNumClasses; ++i) {
+        map.Values[i] = static_cast<Uint32>(
+            (static_cast<Uint64>(1) << 32) / kClassSizes[i] + 1u);
+    }
+    return map;
+}
+
+inline constexpr ClassReciprocalMap kClassReciprocalMap =
+    BuildClassReciprocalMap();
 
 inline Uint32 ClassForSize(Size size) noexcept {
     if (size > kAllocMaxSmall) {
@@ -328,20 +344,20 @@ struct NoDestructInit {
 
 } // namespace detail
 
-class Heap {
+namespace detail {
+class HeapCore {
 public:
-    Heap() noexcept;
-    constexpr explicit Heap(detail::GlobalInit) noexcept : State_{} {
+    constexpr HeapCore() noexcept : State_{} {}
+    constexpr explicit HeapCore(detail::GlobalInit) noexcept : State_{} {
         State_.Immortal = true;
     }
-    constexpr explicit Heap(detail::NoDestructInit) noexcept : State_{} {}
-    explicit Heap(const HeapConfig& config) noexcept;
-    ~Heap() noexcept;
+    constexpr explicit HeapCore(detail::NoDestructInit) noexcept : State_{} {}
+    explicit HeapCore(const HeapConfig& config) noexcept;
 
-    Heap(const Heap&) = delete;
-    Heap& operator=(const Heap&) = delete;
-    Heap(Heap&&) = delete;
-    Heap& operator=(Heap&&) = delete;
+    HeapCore(const HeapCore&) = delete;
+    HeapCore& operator=(const HeapCore&) = delete;
+    HeapCore(HeapCore&&) = delete;
+    HeapCore& operator=(HeapCore&&) = delete;
 
     [[nodiscard]] void* alloc(Size size) noexcept {
 #if FTL_ALLOC_DEBUG
@@ -535,7 +551,7 @@ public:
 #endif
     }
 
-private:
+protected:
     void* AllocSmall(Uint32 cls) noexcept {
         detail::ClassState& state = State_.Classes[cls];
         void* block = state.FreeHead;
@@ -582,16 +598,26 @@ private:
 
     detail::State State_;
 };
+} // namespace detail
+
+class Heap : public detail::HeapCore {
+public:
+    using detail::HeapCore::HeapCore;
+    Heap() noexcept = default;
+    ~Heap() noexcept {
+        if (!State_.Immortal) {
+            ReleaseAll();
+        }
+    }
+
+    Heap(const Heap&) = delete;
+    Heap& operator=(const Heap&) = delete;
+    Heap(Heap&&) = delete;
+    Heap& operator=(Heap&&) = delete;
+};
 
 #if !defined(FTL_ALLOC_FREESTANDING)
 namespace detail {
-union DefaultHeapBox {
-    Heap HeapValue;
-    constexpr DefaultHeapBox() noexcept
-        : HeapValue(NoDestructInit{}) {}
-    ~DefaultHeapBox() noexcept {}
-};
-
 // Namespace names differ by FTL_ALLOC_DEBUG so mixing debug and release
 // allocator objects fails at link time instead of corrupting the heap.
 #if FTL_ALLOC_DEBUG
@@ -599,14 +625,14 @@ namespace alloc_abi_debug {
 #else
 namespace alloc_abi_release {
 #endif
-extern DefaultHeapBox gDefaultHeapBox;
+extern HeapCore gDefaultHeap;
 }
 
-inline Heap& DefaultHeap() noexcept {
+inline HeapCore& DefaultHeap() noexcept {
 #if FTL_ALLOC_DEBUG
-    return alloc_abi_debug::gDefaultHeapBox.HeapValue;
+    return alloc_abi_debug::gDefaultHeap;
 #else
-    return alloc_abi_release::gDefaultHeapBox.HeapValue;
+    return alloc_abi_release::gDefaultHeap;
 #endif
 }
 }

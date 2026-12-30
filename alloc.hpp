@@ -59,29 +59,11 @@ public:
         bool Active;
     };
 
-    HeavyRegistry() noexcept
-        : Size_(0), Used_(0), FreedPos_(0), FreedCount_(0),
-          RetiredPos_(0), RetiredCount_(0), RetiredBytes_(0),
-          TombstoneSeq_(0), TombstoneCount_(0), BlockedBytes_(0),
-          UsedTombstones_(false) {
-        // Keys_ is zero-initialized in static storage (empty sentinel 0).
-        for (usize i = 0; i < kQuarantine; ++i) {
-            Freed_[i] = 0;
-            Retired_[i].Raw = 0;
-            Retired_[i].Bytes = 0;
-        }
-        for (usize i = 0; i < kTombstoneCapacity; ++i) {
-            Tombstones_[i].Address = 0;
-            Tombstones_[i].HeldRaw = 0;
-            Tombstones_[i].Bytes = 0;
-            Tombstones_[i].Seq = 0;
-            Tombstones_[i].Next = kNoTombstone;
-            Tombstones_[i].Active = false;
-        }
-        for (usize i = 0; i < kTombstoneBuckets; ++i) {
-            TombstoneBuckets_[i] = kNoTombstone;
-        }
-    }
+    constexpr HeavyRegistry() noexcept
+        : Keys_{}, Size_(0), Used_(0), Freed_{}, FreedPos_(0), FreedCount_(0),
+          Retired_{}, RetiredPos_(0), RetiredCount_(0), RetiredBytes_(0),
+          Tombstones_{}, TombstoneBuckets_{}, TombstoneSeq_(0),
+          TombstoneCount_(0), BlockedBytes_(0), UsedTombstones_(false) {}
 
     bool Register(uptr key) noexcept {
         if (key <= 1) {
@@ -245,7 +227,7 @@ private:
     static constexpr usize kTombstoneBuckets = 2048;
     static constexpr usize kMaxReleaseBatch =
         kQuarantine + kTombstoneCapacity;
-    static constexpr u32 kNoTombstone = 0xFFFFFFFFu;
+    static constexpr u32 kNoTombstone = static_cast<u32>(kTombstoneCapacity);
 
     static usize Hash(uptr key) noexcept {
         u64 value = static_cast<u64>(key);
@@ -266,10 +248,10 @@ private:
     usize FindTombstoneLocked(uptr address) const noexcept {
         const u32 bucket = TombstoneBucket(address);
         u32 current = TombstoneBuckets_[bucket];
-        while (current != kNoTombstone) {
-            const TombstoneEntry& entry = Tombstones_[current];
+        while (current != 0u) {
+            const TombstoneEntry& entry = Tombstones_[current - 1u];
             if (entry.Active && entry.Address == address) {
-                return static_cast<usize>(current);
+                return static_cast<usize>(current - 1u);
             }
             current = entry.Next;
         }
@@ -299,18 +281,19 @@ private:
         TombstoneEntry& entry = Tombstones_[index];
         const u32 bucket = TombstoneBucket(entry.Address);
         u32 current = TombstoneBuckets_[bucket];
-        u32 previous = kNoTombstone;
-        while (current != kNoTombstone) {
-            if (current == static_cast<u32>(index)) {
-                if (previous == kNoTombstone) {
+        u32 previous = 0u;
+        const u32 target = static_cast<u32>(index) + 1u;
+        while (current != 0u) {
+            if (current == target) {
+                if (previous == 0u) {
                     TombstoneBuckets_[bucket] = entry.Next;
                 } else {
-                    Tombstones_[previous].Next = entry.Next;
+                    Tombstones_[previous - 1u].Next = entry.Next;
                 }
                 break;
             }
             previous = current;
-            current = Tombstones_[current].Next;
+            current = Tombstones_[current - 1u].Next;
         }
         if (entry.HeldRaw != 0) {
             if (BlockedBytes_ >= entry.Bytes) {
@@ -327,7 +310,7 @@ private:
         entry.Address = 0;
         entry.Bytes = 0;
         entry.Seq = 0;
-        entry.Next = kNoTombstone;
+        entry.Next = 0u;
         if (TombstoneCount_ > 0) {
             --TombstoneCount_;
         }
@@ -366,7 +349,7 @@ private:
         const u32 bucket = TombstoneBucket(address);
         entry.Next = TombstoneBuckets_[bucket];
         entry.Active = true;
-        TombstoneBuckets_[bucket] = static_cast<u32>(slot);
+        TombstoneBuckets_[bucket] = static_cast<u32>(slot) + 1u;
         ++TombstoneCount_;
     }
 
@@ -426,9 +409,10 @@ private:
     ftl::mt::Mutex Lock_;
 };
 
+inline constinit HeavyRegistry gHeavyRegistry;
+
 inline HeavyRegistry& GetHeavyRegistry() noexcept {
-    static HeavyRegistry registry;
-    return registry;
+    return gHeavyRegistry;
 }
 
 inline void WriteHeavyGuard(u8* user, usize bytes) noexcept {

@@ -3701,7 +3701,7 @@ public:
         }
         if (Core_.ListenerOpen_) {
             if (Listener_.IsOpen()) {
-                (void)Reactor_.Remove(Listener_.Native());
+                (void)Reactor_.Remove(static_cast<ReactorFd>(Listener_.Native()));
                 (void)Listener_.Close();
             }
             Core_.ListenerOpen_ = false;
@@ -3868,7 +3868,8 @@ private:
             Coord_->Cv.notify_all();
         }
         const ReactorError addError =
-            Reactor_.Add(listener.Native(), Interest::Readable, ReactorToken(0));
+            Reactor_.Add(static_cast<ReactorFd>(listener.Native()), Interest::Readable,
+                        ReactorToken(0));
         if (addError != ReactorError::None) {
             return addError;
         }
@@ -3922,7 +3923,8 @@ private:
         if (conn.CurrentInterest_ == interest) {
             return;
         }
-        if (Reactor_.Modify(conn.Socket_.Native(), interest, conn.Token()) ==
+        if (Reactor_.Modify(static_cast<ReactorFd>(conn.Socket_.Native()), interest,
+                            conn.Token()) ==
             ReactorError::None) {
             conn.CurrentInterest_ = interest;
         }
@@ -4099,7 +4101,8 @@ private:
                 conn.Decoder_.Reset();
             }
             const ReactorError addError = Reactor_.Add(
-                conn.Socket_.Native(), Interest::Readable, conn.Token());
+                static_cast<ReactorFd>(conn.Socket_.Native()), Interest::Readable,
+                conn.Token());
             if (addError != ReactorError::None) {
                 Counters_->DroppedOne();
                 Core_.ReleaseConnectionBuffers(conn);
@@ -4428,7 +4431,7 @@ private:
         }
         conn.Active_ = false;
         if (conn.Socket_.IsOpen()) {
-            (void)Reactor_.Remove(conn.Socket_.Native());
+            (void)Reactor_.Remove(static_cast<ReactorFd>(conn.Socket_.Native()));
             (void)conn.Socket_.Close();
         }
         Core_.RemoveTimer(conn);

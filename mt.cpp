@@ -287,7 +287,7 @@ namespace detail {
 
 namespace {
 Mutex gMtDebugMutex;
-Heap gMtDebugHeap(ftl::detail::GlobalInit{});
+ftl::detail::HeapCore gMtDebugHeap;
 }
 
 void* MtDebugAlloc(Size size, Size alignment) noexcept {
@@ -384,6 +384,7 @@ Size gMtArenaUsed = 0;
 Atomic<UintPtr> gMtSmallBase{0};
 Atomic<Size> gMtSmallExtent{0};
 thread_local ThreadCache* gThreadCachePtr = nullptr;
+thread_local ThreadCache gThreadCacheStorage;
 
 namespace {
 constexpr ThreadCache MakeRetiredThreadCache() noexcept {
@@ -395,25 +396,82 @@ constexpr ThreadCache MakeRetiredThreadCache() noexcept {
 }
 } // namespace
 
-ThreadCache gMtRetiredCache = MakeRetiredThreadCache();
+constinit ThreadCache gMtRetiredCache = MakeRetiredThreadCache();
 
 namespace {
-struct ThreadCacheHolder {
-    ThreadCache Cache;
-    ~ThreadCacheHolder() noexcept {
-        Cache.Flush();
-        gThreadCachePtr = &gMtRetiredCache;
+#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX) || \
+    defined(FTL_MT_PLATFORM_WINDOWS)
+void FlushThreadCacheOnExit(ThreadCache* cache) noexcept {
+    if (cache != nullptr && cache != &gMtRetiredCache) {
+        cache->Flush();
     }
-};
+    gThreadCachePtr = &gMtRetiredCache;
+}
+#endif
+
+#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX)
+OnceFlag gThreadCacheCleanupOnce;
+pthread_key_t gThreadCacheKey;
+bool gThreadCacheKeyReady = false;
+
+void ThreadCachePthreadDestructor(void* pointer) noexcept {
+    FlushThreadCacheOnExit(static_cast<ThreadCache*>(pointer));
+}
+
+bool EnsureThreadCacheCleanup() noexcept {
+    call_once(gThreadCacheCleanupOnce, []() noexcept {
+        if (pthread_key_create(&gThreadCacheKey,
+                               &ThreadCachePthreadDestructor) == 0) {
+            gThreadCacheKeyReady = true;
+        }
+    });
+    return gThreadCacheKeyReady;
+}
+#elif defined(FTL_MT_PLATFORM_WINDOWS)
+OnceFlag gThreadCacheCleanupOnce;
+DWORD gThreadCacheFlsIndex = FLS_OUT_OF_INDEXES;
+bool gThreadCacheFlsReady = false;
+
+void NTAPI ThreadCacheFlsCallback(PVOID pointer) {
+    FlushThreadCacheOnExit(static_cast<ThreadCache*>(pointer));
+}
+
+bool EnsureThreadCacheCleanup() noexcept {
+    call_once(gThreadCacheCleanupOnce, []() noexcept {
+        const DWORD index = FlsAlloc(&ThreadCacheFlsCallback);
+        if (index != FLS_OUT_OF_INDEXES) {
+            gThreadCacheFlsIndex = index;
+            gThreadCacheFlsReady = true;
+        }
+    });
+    return gThreadCacheFlsReady;
+}
+#else
+bool EnsureThreadCacheCleanup() noexcept { return false; }
+#endif
 } // namespace
 
 ThreadCache* InitThreadCache() noexcept {
     if (gThreadCachePtr == &gMtRetiredCache) {
         return &gMtRetiredCache;
     }
-    static thread_local ThreadCacheHolder holder;
-    gThreadCachePtr = &holder.Cache;
-    return &holder.Cache;
+    if (!EnsureThreadCacheCleanup()) {
+        gThreadCachePtr = &gMtRetiredCache;
+        return gThreadCachePtr;
+    }
+#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX)
+    if (pthread_setspecific(gThreadCacheKey, &gThreadCacheStorage) != 0) {
+        gThreadCachePtr = &gMtRetiredCache;
+        return gThreadCachePtr;
+    }
+#elif defined(FTL_MT_PLATFORM_WINDOWS)
+    if (FlsSetValue(gThreadCacheFlsIndex, &gThreadCacheStorage) == 0) {
+        gThreadCachePtr = &gMtRetiredCache;
+        return gThreadCachePtr;
+    }
+#endif
+    gThreadCachePtr = &gThreadCacheStorage;
+    return gThreadCachePtr;
 }
 
 Size DefaultLargeSlack(Size total, Size page) noexcept {

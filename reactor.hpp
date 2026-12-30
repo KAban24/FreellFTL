@@ -1529,7 +1529,7 @@ private:
 #endif
 
     [[maybe_unused]] ReactorFd QueueFd_ = -1;
-    reactor_detail::WakePipe Wake_;
+    [[maybe_unused]] reactor_detail::WakePipe Wake_;
     bool Valid_ = false;
     ReactorError LastError_ = ReactorError::None;
 };

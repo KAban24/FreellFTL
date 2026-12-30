@@ -29,7 +29,7 @@ struct State {
     ftl::mt::ConditionVariable SinkCv;
     u32 ActiveEmits;
 
-    State() noexcept
+    constexpr State() noexcept
         : Enabled(true),
           Lang(Language::Both),
           Min(Severity::Info),
@@ -46,7 +46,7 @@ struct State {
 thread_local u32 gThreadActiveEmits = 0;
 
 State& GetState() noexcept {
-    static State state;
+    static constinit State state;
     return state;
 }
 

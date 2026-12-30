@@ -339,9 +339,13 @@ void TestInterp() {
         const double wx1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
         const double wx2 = 0.5 * (td + 4.0 * t2 - 3.0 * t3);
         const double wx3 = 0.5 * (-t2 + t3);
-        const Vec3 ref{static_cast<float>(wx0 * c0.x + wx1 * c1.x + wx2 * c2.x + wx3 * c3.x),
-                       static_cast<float>(wx0 * c0.y + wx1 * c1.y + wx2 * c2.y + wx3 * c3.y),
-                       static_cast<float>(wx0 * c0.z + wx1 * c1.z + wx2 * c2.z + wx3 * c3.z)};
+        const Vec3 ref{
+            static_cast<float>(wx0 * static_cast<double>(c0.x) + wx1 * static_cast<double>(c1.x) +
+                               wx2 * static_cast<double>(c2.x) + wx3 * static_cast<double>(c3.x)),
+            static_cast<float>(wx0 * static_cast<double>(c0.y) + wx1 * static_cast<double>(c1.y) +
+                               wx2 * static_cast<double>(c2.y) + wx3 * static_cast<double>(c3.y)),
+            static_cast<float>(wx0 * static_cast<double>(c0.z) + wx1 * static_cast<double>(c1.z) +
+                               wx2 * static_cast<double>(c2.z) + wx3 * static_cast<double>(c3.z))};
         CHECK(V3Near(got, ref, 2e-5f));
     }
     CHECK(V3Near(interp::CatmullRom(c0, c1, c2, c3, 0.0f), c1, 1e-6f));
@@ -372,18 +376,28 @@ void TestInterp() {
         const double td = static_cast<double>(t);
         const double u = 1.0 - td;
         const Vec3 q = interp::QuadraticBezier(bq0, bq1, bq2, t);
-        const Vec3 qRef{static_cast<float>(u * u * bq0.x + 2.0 * u * td * bq1.x + td * td * bq2.x),
-                        static_cast<float>(u * u * bq0.y + 2.0 * u * td * bq1.y + td * td * bq2.y),
-                        static_cast<float>(u * u * bq0.z + 2.0 * u * td * bq1.z + td * td * bq2.z)};
+        const Vec3 qRef{
+            static_cast<float>(u * u * static_cast<double>(bq0.x) + 2.0 * u * td * static_cast<double>(bq1.x) +
+                               td * td * static_cast<double>(bq2.x)),
+            static_cast<float>(u * u * static_cast<double>(bq0.y) + 2.0 * u * td * static_cast<double>(bq1.y) +
+                               td * td * static_cast<double>(bq2.y)),
+            static_cast<float>(u * u * static_cast<double>(bq0.z) + 2.0 * u * td * static_cast<double>(bq1.z) +
+                               td * td * static_cast<double>(bq2.z))};
         CHECK(V3Near(q, qRef, 2e-5f));
         const Vec3 c = interp::CubicBezier(bq0, bq1, bq2, bc3, t);
         const Vec3 cRef{
-            static_cast<float>(u * u * u * bq0.x + 3.0 * u * u * td * bq1.x +
-                               3.0 * u * td * td * bq2.x + td * td * td * bc3.x),
-            static_cast<float>(u * u * u * bq0.y + 3.0 * u * u * td * bq1.y +
-                               3.0 * u * td * td * bq2.y + td * td * td * bc3.y),
-            static_cast<float>(u * u * u * bq0.z + 3.0 * u * u * td * bq1.z +
-                               3.0 * u * td * td * bq2.z + td * td * td * bc3.z)};
+            static_cast<float>(u * u * u * static_cast<double>(bq0.x) +
+                               3.0 * u * u * td * static_cast<double>(bq1.x) +
+                               3.0 * u * td * td * static_cast<double>(bq2.x) +
+                               td * td * td * static_cast<double>(bc3.x)),
+            static_cast<float>(u * u * u * static_cast<double>(bq0.y) +
+                               3.0 * u * u * td * static_cast<double>(bq1.y) +
+                               3.0 * u * td * td * static_cast<double>(bq2.y) +
+                               td * td * td * static_cast<double>(bc3.y)),
+            static_cast<float>(u * u * u * static_cast<double>(bq0.z) +
+                               3.0 * u * u * td * static_cast<double>(bq1.z) +
+                               3.0 * u * td * td * static_cast<double>(bq2.z) +
+                               td * td * td * static_cast<double>(bc3.z))};
         CHECK(V3Near(c, cRef, 3e-5f));
     }
     CHECK(V3Near(interp::QuadraticBezier(bq0, bq1, bq2, 0.0f), bq0, 0.0f));

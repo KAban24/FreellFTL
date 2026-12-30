@@ -1096,7 +1096,7 @@ Error OsTruncate(void*, void* handle, Uint64 size) noexcept {
 
 #endif
 
-FileSystemOps BuildOsOps() noexcept {
+constexpr FileSystemOps BuildOsOps() noexcept {
     FileSystemOps ops{};
     ops.Backend = nullptr;
     ops.open = &OsOpen;
@@ -1116,7 +1116,11 @@ FileSystemOps BuildOsOps() noexcept {
     return ops;
 }
 
+constexpr FileSystemOps gOsFileSystemOps = BuildOsOps();
+
 } // namespace
+
+constinit FileSystem gDefaultFileSystem = FileSystem(gOsFileSystemOps);
 
 // ---------------------------------------------------------------------------
 // Path
@@ -1299,8 +1303,7 @@ const char* ErrorName(Error error) noexcept {
 }
 
 const FileSystemOps& OsFileSystemOps() noexcept {
-    static const FileSystemOps ops = BuildOsOps();
-    return ops;
+    return gOsFileSystemOps;
 }
 
 // ---------------------------------------------------------------------------
@@ -1692,15 +1695,12 @@ Error File::Truncate(Uint64 size) noexcept {
 
 FileSystem::FileSystem() noexcept : Ops_(OsFileSystemOps()) {}
 
-FileSystem::FileSystem(const FileSystemOps& ops) noexcept : Ops_(ops) {}
-
 const FileSystemOps& FileSystem::OsOps() noexcept {
     return OsFileSystemOps();
 }
 
 FileSystem& FileSystem::Default() noexcept {
-    static FileSystem instance;
-    return instance;
+    return gDefaultFileSystem;
 }
 
 void FileSystem::InstallDefault(const FileSystemOps& ops) noexcept {

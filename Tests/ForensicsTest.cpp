@@ -691,6 +691,13 @@ void TestCausalChainsAndClasses() {
 
 int gChildPipeFd = -1;
 
+// msvcrt's write() takes an unsigned count; POSIX takes size_t.
+#if defined(_WIN32)
+using PipeWriteCount = unsigned int;
+#else
+using PipeWriteCount = std::size_t;
+#endif
+
 void ChildPipeSink(const char* message, ftl::sf::usize length,
                    void*) noexcept {
     if (message == nullptr || length == 0) {
@@ -700,7 +707,7 @@ void ChildPipeSink(const char* message, ftl::sf::usize length,
     ftl::sf::usize remaining = length;
     while (remaining > 0) {
         const ssize_t written = ::write(gChildPipeFd, cursor,
-                                        static_cast<std::size_t>(remaining));
+                                        static_cast<PipeWriteCount>(remaining));
         if (written <= 0) {
             break;
         }
@@ -743,7 +750,7 @@ ChildResult RunDefaultFailFastChild() {
     ChildResult result{};
     ftl::sf::forensics::Reset();
     ftl_test_child::ChildHandle handle =
-        ftl_test_child::Spawn(&ForensicsChildBody);
+        ftl_test_child::Spawn(reinterpret_cast<const void*>(&ForensicsChildBody));
     if (handle.process == nullptr) {
         CHECK_MSG(false, "child launch failed");
         return result;

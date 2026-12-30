@@ -47,9 +47,16 @@ inline Uint64 HashBytes64(const void* data, Size size) noexcept {
 }
 
 inline Size MixHash64(Uint64 value) noexcept {
-    value ^= value >> 33;
-    value *= static_cast<Uint64>(0xff51afd7ed558ccdULL);
-    value ^= value >> 33;
+    Uint64 block = value >> 2;
+    block *= kGolden;
+    block ^= block >> 32;
+    return static_cast<Size>(block ^ (value & 0x3U));
+}
+
+inline Size MixHashPointer(Uint64 value) noexcept {
+    value ^= value >> 32;
+    value *= kGolden;
+    value ^= value >> 32;
     return static_cast<Size>(value);
 }
 
@@ -150,7 +157,7 @@ template <typename T>
 struct hash<T, typename ftl::EnableIf<ftl::IsPointerV<T>>::type> {
     Size operator()(const T& value) const noexcept {
         const UintPtr address = reinterpret_cast<UintPtr>(value);
-        return hash_detail::MixHash64(static_cast<Uint64>(address));
+        return hash_detail::MixHashPointer(static_cast<Uint64>(address));
     }
 };
 

@@ -1716,8 +1716,9 @@ void TestAllocBasics() {
     }
 
 #if !FTL_ALLOC_DEBUG
-    // Invalid, interior and foreign pointers must not be dereferenced by
-    // owns/usable_size (and invalid release frees become safe no-ops).
+    // Misaligned, out-of-range and foreign pointers must not be dereferenced
+    // by owns/usable_size (and these invalid release frees become safe no-ops;
+    // an aligned slot address of another block is caller UB).
     {
         int stackValue = 0;
         CHECK(!mt::owns(&stackValue));
@@ -1735,10 +1736,14 @@ void TestAllocBasics() {
         CHECK(!mt::owns(valid + 16));
         CHECK(mt::usable_size(valid + 1) == 0);
         CHECK(mt::usable_size(valid + 16) == 0);
+        mt::dealloc(valid + 1);
+        mt::dealloc(valid + 16);
         void* uncarved = reinterpret_cast<void*>(
             reinterpret_cast<UintPtr>(valid) + (Size{1} << 30));
         CHECK(!mt::owns(uncarved));
         CHECK(mt::usable_size(uncarved) == 0);
+        mt::dealloc(uncarved);
+        CHECK(mt::owns(valid));
         mt::dealloc(valid);
     }
     {
@@ -2211,7 +2216,7 @@ void TestAllocThreadExit() {
     for (int t = 0; t < threadCount; ++t) {
         threads.emplace_back([&, t] {
             ready.fetch_add(1, std::memory_order_release);
-            unsigned state = static_cast<unsigned>(t * 2654435761u + 17u);
+            unsigned state = static_cast<unsigned>(t) * 2654435761u + 17u;
             auto next = [&state]() {
                 state = state * 1664525u + 1013904223u;
                 return state;
@@ -2296,7 +2301,7 @@ void TestAllocStress() {
     std::vector<std::thread> threads;
     for (int t = 0; t < threadCount; ++t) {
         threads.emplace_back([&, t] {
-            unsigned state = static_cast<unsigned>(t * 0x9E3779B9u + 0x12345u);
+            unsigned state = static_cast<unsigned>(t) * 0x9E3779B9u + 0x12345u;
             auto next = [&state]() {
                 state = state * 1664525u + 1013904223u;
                 return state;
@@ -2420,7 +2425,7 @@ void TestAllocCrossThreadStress() {
     std::vector<std::thread> producers;
     for (int p = 0; p < producerCount; ++p) {
         producers.emplace_back([&, p] {
-            unsigned state = static_cast<unsigned>(p * 7919u + 0x4321u);
+            unsigned state = static_cast<unsigned>(p) * 7919u + 0x4321u;
             auto next = [&state]() {
                 state = state * 1664525u + 1013904223u;
                 return state;

@@ -310,7 +310,7 @@ void CloseClientConnection(Reactor<EpollBackend>& reactor, ClientConn& conn,
     if (!conn.Active) {
         return;
     }
-    (void)reactor.Remove(conn.Sock.Native());
+    (void)reactor.Remove(static_cast<ReactorFd>(conn.Sock.Native()));
     (void)conn.Sock.Close();
     conn.Active = false;
     conn.State = 0;
@@ -323,7 +323,7 @@ bool SetClientInterest(Reactor<EpollBackend>& reactor, ClientConn& conn,
     if (!conn.Active || conn.Current == interest) {
         return true;
     }
-    if (reactor.Modify(conn.Sock.Native(), interest,
+    if (reactor.Modify(static_cast<ReactorFd>(conn.Sock.Native()), interest,
                        ReactorToken(static_cast<u64>(index) + 1u)) ==
         ReactorError::None) {
         conn.Current = interest;
@@ -438,7 +438,7 @@ void RunClientThread(ClientThreadArg* arg) noexcept {
                 conn.Active = true;
                 conn.State = 1;
                 conn.Current = Interest::Writable;
-                if (reactor.Add(conn.Sock.Native(), Interest::Writable,
+                if (reactor.Add(static_cast<ReactorFd>(conn.Sock.Native()), Interest::Writable,
                                 ReactorToken(static_cast<u64>(index) + 1u)) !=
                     ReactorError::None) {
                     (void)conn.Sock.Close();

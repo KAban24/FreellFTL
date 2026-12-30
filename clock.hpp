@@ -54,7 +54,7 @@ public:
     [[nodiscard]] double SecondsSince(u64 startTicks) const noexcept;
 
 private:
-    HwClock() noexcept;
+    constexpr HwClock() noexcept = default;
     bool CalibrateLocked(u32 rounds, u32 intervalMicros) const noexcept;
 
     mutable ftl::mt::Mutex Lock_;

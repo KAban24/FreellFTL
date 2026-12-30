@@ -27,12 +27,16 @@ inline u64 HashBytes64(const void* data, usize size) noexcept {
 }
 
 inline usize MixHash64(u64 value) noexcept {
-    value += kHashGolden;
-    value ^= value >> 30;
-    value *= static_cast<u64>(0xBF58476D1CE4E5B9ULL);
-    value ^= value >> 27;
-    value *= static_cast<u64>(0x94D049BB133111EBULL);
-    value ^= value >> 31;
+    u64 block = value >> 2;
+    block *= kHashGolden;
+    block ^= block >> 32;
+    return static_cast<usize>(block ^ (value & 0x3U));
+}
+
+inline usize MixHashPointer(u64 value) noexcept {
+    value ^= value >> 32;
+    value *= kHashGolden;
+    value ^= value >> 32;
     return static_cast<usize>(value);
 }
 
@@ -69,7 +73,7 @@ template <typename T>
 struct Hash<T, typename ftl::EnableIf<ftl::IsPointer<T>::value>::type> {
     usize operator()(const T& value) const noexcept {
         const uptr address = reinterpret_cast<uptr>(value);
-        return MixHash64(static_cast<u64>(address));
+        return MixHashPointer(static_cast<u64>(address));
     }
 };
 } // namespace ftl::sf

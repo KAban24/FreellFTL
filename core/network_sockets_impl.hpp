@@ -1732,7 +1732,7 @@ inline SocketError OsPoll(PollFd* fds, usize count, int timeoutMs, i32* outReady
 
 #endif // _WIN32
 
-inline SocketBackendHooks MakeDefaultHooks() noexcept {
+inline constexpr SocketBackendHooks MakeDefaultHooks() noexcept {
     SocketBackendHooks hooks{};
 #if defined(_WIN32)
     hooks.Name = "winsock2";
@@ -1765,9 +1765,10 @@ inline SocketBackendHooks MakeDefaultHooks() noexcept {
     return hooks;
 }
 
+inline constexpr SocketBackendHooks gDefaultHooks = MakeDefaultHooks();
+
 inline const SocketBackendHooks& DefaultHooks() noexcept {
-    static const SocketBackendHooks hooks = MakeDefaultHooks();
-    return hooks;
+    return gDefaultHooks;
 }
 
 inline ftl::Atomic<const SocketBackendHooks*> gCustomHooks{nullptr};

@@ -3,14 +3,14 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT=${FTL_BENCH_OUT:-${TMPDIR:-/tmp}/ftl-extreme}
-TRIALS=${FTL_BENCH_TRIALS:-7}
+TRIALS=${FTL_BENCH_TRIALS:-15}
 CPU=${FTL_BENCH_CPU:-}
 GCC=${CXX_GCC:-g++}
 CLANG=${CXX_CLANG:-clang++}
 mkdir -p "$OUT"
 
 if [ "${1:-}" = "--help" ]; then
-    echo "usage: FTL_BENCH_OUT=dir FTL_BENCH_TRIALS=7 [FTL_BENCH_CPU=23] sh Tools/run_extreme_matrix.sh [speed|lto|size|sf|sanitize|freestanding|all]"
+    echo "usage: FTL_BENCH_OUT=dir FTL_BENCH_TRIALS=15 [FTL_BENCH_CPU=23] sh Tools/run_extreme_matrix.sh [speed|lto|size|sf|sanitize|freestanding|all]"
     exit 0
 fi
 

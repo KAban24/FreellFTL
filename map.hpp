@@ -238,6 +238,55 @@ public:
     bool insert(const K& key, const V& value) noexcept {
         DebugTouch("insert");
         const usize hash = Hash<K>{}(key);
+        if (capacity_ != 0 &&
+            size_ + 1u <= (capacity_ * 7u / 10u) &&
+            used_ + 1u <= (capacity_ * 7u / 10u) &&
+            !AddressInEntries(static_cast<const void*>(&key)) &&
+            !AddressInEntries(static_cast<const void*>(&value))) {
+            const usize mask = capacity_ - 1u;
+            usize slot = hash & mask;
+            usize firstDeleted = kInvalidIndex;
+            for (usize probe = 0; probe < capacity_; ++probe) {
+                const u8 state = states_[slot];
+                if (state == kEmptyState) {
+                    const bool reusedDeleted = firstDeleted != kInvalidIndex;
+                    if (reusedDeleted) {
+                        slot = firstDeleted;
+                    }
+                    Entry* entry = ::new (ftl::Place,
+                        static_cast<void*>(entries_ + slot))
+                        Entry{key, value, hash};
+                    bool keyOk = true;
+                    bool valueOk = true;
+                    keyOk = map_detail::CopyStateOk(
+                        static_cast<const K&>(key), entry->key);
+                    valueOk = map_detail::CopyStateOk(
+                        static_cast<const V&>(value), entry->value);
+                    if (!keyOk || !valueOk) {
+                        entry->~Entry();
+                        detail::PoisonMemory(entry, sizeof(Entry));
+                        return false;
+                    }
+                    states_[slot] = kOccupiedState;
+                    ++size_;
+                    if (!reusedDeleted) {
+                        ++used_;
+                    }
+                    return true;
+                }
+                if (state == kDeletedState &&
+                    firstDeleted == kInvalidIndex) {
+                    firstDeleted = slot;
+                }
+                if (state == kOccupiedState &&
+                    entries_[slot].hash == hash &&
+                    entries_[slot].key == key) {
+                    entries_[slot].value = value;
+                    return true;
+                }
+                slot = (slot + 1u) & mask;
+            }
+        }
         const usize existing = FindIndex(key, hash);
         if (existing != kInvalidIndex) {
             if (AddressInEntries(static_cast<const void*>(&value))) {
@@ -346,6 +395,52 @@ public:
     bool try_insert(const K& key, const V& value) noexcept {
         DebugTouch("try_insert");
         const usize hash = Hash<K>{}(key);
+        if (capacity_ != 0 &&
+            size_ + 1u <= (capacity_ * 7u / 10u) &&
+            used_ + 1u <= (capacity_ * 7u / 10u) &&
+            !AddressInEntries(static_cast<const void*>(&key)) &&
+            !AddressInEntries(static_cast<const void*>(&value))) {
+            const usize mask = capacity_ - 1u;
+            usize slot = hash & mask;
+            usize firstDeleted = kInvalidIndex;
+            for (usize probe = 0; probe < capacity_; ++probe) {
+                const u8 state = states_[slot];
+                if (state == kEmptyState) {
+                    const bool reusedDeleted = firstDeleted != kInvalidIndex;
+                    if (reusedDeleted) {
+                        slot = firstDeleted;
+                    }
+                    Entry* entry = ::new (ftl::Place,
+                        static_cast<void*>(entries_ + slot))
+                        Entry{key, value, hash};
+                    const bool keyOk = map_detail::CopyStateOk(
+                        static_cast<const K&>(key), entry->key);
+                    const bool valueOk = map_detail::CopyStateOk(
+                        static_cast<const V&>(value), entry->value);
+                    if (!keyOk || !valueOk) {
+                        entry->~Entry();
+                        detail::PoisonMemory(entry, sizeof(Entry));
+                        return false;
+                    }
+                    states_[slot] = kOccupiedState;
+                    ++size_;
+                    if (!reusedDeleted) {
+                        ++used_;
+                    }
+                    return true;
+                }
+                if (state == kDeletedState &&
+                    firstDeleted == kInvalidIndex) {
+                    firstDeleted = slot;
+                }
+                if (state == kOccupiedState &&
+                    entries_[slot].hash == hash &&
+                    entries_[slot].key == key) {
+                    return false;
+                }
+                slot = (slot + 1u) & mask;
+            }
+        }
         if (FindIndex(key, hash) != kInvalidIndex) {
             return false;
         }

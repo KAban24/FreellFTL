@@ -153,11 +153,16 @@ inline void ParallelFree(void* pointer) noexcept {
     return gParallelLiveAllocations.load(MemoryOrder::Acquire);
 }
 
+inline Atomic<u32> gHardwareConcurrencyCache{0};
+
 inline u32 HardwareConcurrencyCached() noexcept {
-    static const u32 cached = []() noexcept -> u32 {
-        const u32 count = ThisThread::hardware_concurrency();
-        return count == 0 ? 1u : count;
-    }();
+    u32 cached = gHardwareConcurrencyCache.load(MemoryOrder::Acquire);
+    if (cached != 0) {
+        return cached;
+    }
+    const u32 count = ThisThread::hardware_concurrency();
+    cached = count == 0 ? 1u : count;
+    gHardwareConcurrencyCache.store(cached, MemoryOrder::Release);
     return cached;
 }
 

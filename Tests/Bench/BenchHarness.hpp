@@ -328,7 +328,7 @@ inline const std::vector<std::pair<std::uint32_t, std::uint32_t>>& CorePairs() {
 // from sysfs, so hosts that number hardware threads adjacently (0,1 are
 // siblings) still get one CPU per physical core. Hosts without readable
 // topology fall back to the first allowed CPUs. No-op outside Linux.
-inline void PinToCorePool(std::size_t poolSize = 4) noexcept {
+inline void PinToCorePool([[maybe_unused]] std::size_t poolSize = 4) noexcept {
 #if defined(__linux__)
     cpu_set_t allowed;
     CPU_ZERO(&allowed);

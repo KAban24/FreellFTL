@@ -27,7 +27,7 @@ namespace {
 
 class ConsoleMutex {
 public:
-    ConsoleMutex() noexcept = default;
+    constexpr ConsoleMutex() noexcept = default;
     ConsoleMutex(const ConsoleMutex&) = delete;
     ConsoleMutex& operator=(const ConsoleMutex&) = delete;
 
@@ -106,14 +106,15 @@ struct OutputState {
     Uint64 Clears;
     bool LastWriteOk;
 
-    OutputState() noexcept
-        : Buffer{},
+    constexpr OutputState() noexcept
+        : Mutex(),
+          Buffer{},
           Used(0),
           Fd(1),
           UseSink(false),
           Sink(nullptr),
           SinkUser(nullptr),
-          Terminal(IsTerminalFd(1)),
+          Terminal(false),
           NumberBase(10),
           BoolAlpha(false),
           BytesWritten(0),
@@ -123,9 +124,31 @@ struct OutputState {
           LastWriteOk(true) {}
 };
 
+constinit OutputState gOutputState;
+Atomic<Uint32> gOutputInit{0};
+
+void EnsureOutputTerminalState() noexcept {
+    Uint32 state = gOutputInit.load(MemoryOrder::Acquire);
+    if (state == 2) {
+        return;
+    }
+    if (state == 0) {
+        Uint32 expected = 0;
+        if (gOutputInit.compare_exchange_strong(
+                expected, 1, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
+            gOutputState.Terminal = IsTerminalFd(1);
+            gOutputInit.store(2, MemoryOrder::Release);
+            return;
+        }
+    }
+    while (gOutputInit.load(MemoryOrder::Acquire) != 2) {
+        ftl::mt::detail::CpuRelax();
+    }
+}
+
 OutputState& Output() noexcept {
-    static OutputState state;
-    return state;
+    EnsureOutputTerminalState();
+    return gOutputState;
 }
 
 bool EmitLocked(OutputState& state, const char* data, Size size) noexcept {
@@ -272,7 +295,7 @@ struct InputState {
     bool LastOk;
     InputError LastError;
 
-    InputState() noexcept
+    constexpr InputState() noexcept
         : Mutex(),
           Kind(InputKind::Fd),
           Fd(0),
@@ -289,9 +312,10 @@ struct InputState {
           LastError(InputError::None) {}
 };
 
+constinit InputState gInputState;
+
 InputState& Input() noexcept {
-    static InputState state;
-    return state;
+    return gInputState;
 }
 
 void ResetInputStateLocked(InputState& state) noexcept {

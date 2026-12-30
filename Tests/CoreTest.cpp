@@ -201,7 +201,7 @@ void TestClock() {
     CHECK(clock.SecondsSince(tick0) >= 0.0);
 
     const ftl::sf::u64 start = clock.NowTicks();
-    ftl::sf::u64 spin = 0;
+    volatile ftl::sf::u64 spin = 0;
     for (int i = 0; i < 200000; ++i) {
         spin += static_cast<ftl::sf::u64>(i);
     }

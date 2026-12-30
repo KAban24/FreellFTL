@@ -19,7 +19,7 @@
 #endif
 
 #ifndef FTL_MEM_AVX2_THRESHOLD
-#  define FTL_MEM_AVX2_THRESHOLD 256
+#  define FTL_MEM_AVX2_THRESHOLD 96
 #endif
 #ifndef FTL_MEM_AVX2_SCAN_THRESHOLD
 #  define FTL_MEM_AVX2_SCAN_THRESHOLD 64
@@ -37,6 +37,11 @@
 #endif
 #ifndef FTL_MEM_NO_BUILTIN
 #  define FTL_MEM_NO_BUILTIN
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#  define FTL_MEM_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#  define FTL_MEM_ALWAYS_INLINE inline
 #endif
 
 namespace ftl::mem {
@@ -247,6 +252,36 @@ inline void CopyChunk32(Byte* dst, const Byte* src) noexcept {
     StoreU64Unaligned(dst + 24, v3);
 }
 
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
+inline void CopyChunk16Sse2(Byte* dst, const Byte* src) noexcept {
+    typedef char FtlMemVec16 __attribute__((vector_size(16)));
+    FtlMemVec16 value;
+    __builtin_memcpy(&value, src, sizeof(value));
+    __builtin_memcpy(dst, &value, sizeof(value));
+}
+
+inline void CopyChunk64Sse2(Byte* dst, const Byte* src) noexcept {
+    typedef char FtlMemVec16 __attribute__((vector_size(16)));
+    FtlMemVec16 a;
+    FtlMemVec16 b;
+    FtlMemVec16 c;
+    FtlMemVec16 d;
+    __builtin_memcpy(&a, src, 16);
+    __builtin_memcpy(&b, src + 16, 16);
+    __builtin_memcpy(&c, src + 32, 16);
+    __builtin_memcpy(&d, src + 48, 16);
+    __builtin_memcpy(dst, &a, 16);
+    __builtin_memcpy(dst + 16, &b, 16);
+    __builtin_memcpy(dst + 32, &c, 16);
+    __builtin_memcpy(dst + 48, &d, 16);
+}
+#endif
+
 // Fixed 64-byte copy; all loads precede stores for overlap safety.
 inline void CopyChunk64(Byte* dst, const Byte* src) noexcept {
     const Uint64 v0 = LoadU64Unaligned(src);
@@ -369,6 +404,29 @@ inline bool EqualUpTo16(const Byte* a, const Byte* b, Size count) noexcept {
     }
     return a[0] == b[0];
 }
+
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+// 33 <= count <= 64; overlaps chunks so only [0, count) is read.
+inline bool EqualUpTo64Sse2(const Byte* a, const Byte* b,
+                            Size count) noexcept {
+    typedef unsigned long long FtlMemVec2U64 __attribute__((vector_size(16)));
+    FtlMemVec2U64 a0, a1, a2, a3;
+    FtlMemVec2U64 b0, b1, b2, b3;
+    __builtin_memcpy(&a0, a, 16);
+    __builtin_memcpy(&a1, a + 16, 16);
+    __builtin_memcpy(&a2, a + count - 32, 16);
+    __builtin_memcpy(&a3, a + count - 16, 16);
+    __builtin_memcpy(&b0, b, 16);
+    __builtin_memcpy(&b1, b + 16, 16);
+    __builtin_memcpy(&b2, b + count - 32, 16);
+    __builtin_memcpy(&b3, b + count - 16, 16);
+    const FtlMemVec2U64 d0 = (a0 ^ b0) | (a1 ^ b1);
+    const FtlMemVec2U64 d1 = (a2 ^ b2) | (a3 ^ b3);
+    const FtlMemVec2U64 d = d0 | d1;
+    return (d[0] | d[1]) == 0;
+}
+#endif
 
 // 0 <= count <= 32.
 inline bool EqualUpTo32(const Byte* a, const Byte* b, Size count) noexcept {
@@ -509,6 +567,63 @@ inline const Byte* FindByteSmall(const Byte* bytes, Uint8 target, Size count) no
 }
 
 FTL_MEM_NO_BUILTIN
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+FTL_MEM_ALWAYS_INLINE void CopyMediumSse2(Byte* dst, const Byte* src,
+                                          Size count) noexcept {
+    typedef char FtlMemVec16 __attribute__((vector_size(16)));
+    if (count <= 16) {
+        if (count == 16) {
+            FtlMemVec16 value;
+            __builtin_memcpy(&value, src, 16);
+            __builtin_memcpy(dst, &value, 16);
+        } else {
+            CopySmall(dst, src, count);
+        }
+        return;
+    }
+    if (count <= 32) {
+        FtlMemVec16 a;
+        FtlMemVec16 b;
+        __builtin_memcpy(&a, src, 16);
+        __builtin_memcpy(&b, src + count - 16, 16);
+        __builtin_memcpy(dst, &a, 16);
+        __builtin_memcpy(dst + count - 16, &b, 16);
+        return;
+    }
+    if (count <= 64) {
+        FtlMemVec16 a;
+        FtlMemVec16 b;
+        FtlMemVec16 c;
+        FtlMemVec16 d;
+        __builtin_memcpy(&a, src, 16);
+        __builtin_memcpy(&b, src + 16, 16);
+        __builtin_memcpy(&c, src + count - 32, 16);
+        __builtin_memcpy(&d, src + count - 16, 16);
+        __builtin_memcpy(dst, &a, 16);
+        __builtin_memcpy(dst + 16, &b, 16);
+        __builtin_memcpy(dst + count - 32, &c, 16);
+        __builtin_memcpy(dst + count - 16, &d, 16);
+        return;
+    }
+    Size i = 0;
+    for (; i + 128 <= count; i += 128) {
+        CopyChunk64Sse2(dst + i, src + i);
+        CopyChunk64Sse2(dst + i + 64, src + i + 64);
+    }
+    if (i + 64 <= count) {
+        CopyChunk64Sse2(dst + i, src + i);
+        i += 64;
+    }
+    if (i < count) {
+        CopyChunk64Sse2(dst + count - 64, src + count - 64);
+    }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic pop
+#endif
+#endif
+
 inline void CopyScalar(Byte* dst, const Byte* src, Size count) noexcept {
     if (count <= 16) {
         CopySmall(dst, src, count);
@@ -538,6 +653,20 @@ inline void CopyScalar(Byte* dst, const Byte* src, Size count) noexcept {
         return;
     }
     Size i = 0;
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+    for (; i + 128 <= count; i += 128) {
+        CopyChunk64Sse2(dst + i, src + i);
+        CopyChunk64Sse2(dst + i + 64, src + i + 64);
+    }
+    if (i + 64 <= count) {
+        CopyChunk64Sse2(dst + i, src + i);
+        i += 64;
+    }
+    if (i < count) {
+        CopyChunk64Sse2(dst + count - 64, src + count - 64);
+    }
+#else
     for (; i + 128 <= count; i += 128) {
         CopyChunk64(dst + i, src + i);
         CopyChunk64(dst + i + 64, src + i + 64);
@@ -549,6 +678,7 @@ inline void CopyScalar(Byte* dst, const Byte* src, Size count) noexcept {
     if (i < count) {
         CopyChunk64(dst + count - 64, src + count - 64);
     }
+#endif
 }
 
 // Forward copy for overlapping ranges with dst < src.
@@ -994,33 +1124,35 @@ inline bool EqualAvx2(const Byte* a, const Byte* b, Size count) noexcept {
     if (count < 32) {
         return EqualUpTo32(a, b, count);
     }
+    __m256i acc = _mm256_set1_epi8(static_cast<char>(-1));
     Size i = 0;
-    __m256i diff = _mm256_setzero_si256();
-    for (; i + 64 <= count; i += 64) {
-        const __m256i d0 = _mm256_xor_si256(
+    for (; i + 128 <= count; i += 128) {
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i)),
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i)));
-        const __m256i d1 = _mm256_xor_si256(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i))));
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i + 32)),
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 32)));
-        diff = _mm256_or_si256(diff, _mm256_or_si256(d0, d1));
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 32))));
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i + 64)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 64))));
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i + 96)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 96))));
     }
-    if (i + 32 <= count) {
-        const __m256i d = _mm256_xor_si256(
+    for (; i + 32 <= count; i += 32) {
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i)),
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i)));
-        diff = _mm256_or_si256(diff, d);
-        i += 32;
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i))));
     }
     if (i < count) {
-        const __m256i d = _mm256_xor_si256(
+        acc = _mm256_and_si256(acc, _mm256_cmpeq_epi8(
             _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(a + count - 32)),
             _mm256_loadu_si256(
-                reinterpret_cast<const __m256i*>(b + count - 32)));
-        diff = _mm256_or_si256(diff, d);
+                reinterpret_cast<const __m256i*>(b + count - 32))));
     }
-    const bool equal = _mm256_testz_si256(diff, diff) != 0;
+    const bool equal = _mm256_movemask_epi8(acc) == -1;
     _mm256_zeroupper();
     return equal;
 }
@@ -1076,23 +1208,43 @@ inline const Byte* FindByteAvx2(const Byte* bytes, Uint8 target, Size count) noe
     }
     const __m256i needle = _mm256_set1_epi8(static_cast<char>(target));
     Size i = 0;
-    for (; i + 64 <= count; i += 64) {
+    for (; i + 128 <= count; i += 128) {
         const __m256i v0 = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(bytes + i));
         const __m256i v1 = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(bytes + i + 32));
-        const unsigned m0 = static_cast<unsigned>(_mm256_movemask_epi8(
-            _mm256_cmpeq_epi8(v0, needle)));
-        const unsigned m1 = static_cast<unsigned>(_mm256_movemask_epi8(
-            _mm256_cmpeq_epi8(v1, needle)));
-        if ((m0 | m1) != 0u) {
-            const Size base = i + (m0 != 0u ? 0u : 32u);
-            const unsigned mask = m0 != 0u ? m0 : m1;
+        const __m256i v2 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(bytes + i + 64));
+        const __m256i v3 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(bytes + i + 96));
+        const __m256i c0 = _mm256_cmpeq_epi8(v0, needle);
+        const __m256i c1 = _mm256_cmpeq_epi8(v1, needle);
+        const __m256i c2 = _mm256_cmpeq_epi8(v2, needle);
+        const __m256i c3 = _mm256_cmpeq_epi8(v3, needle);
+        const __m256i any = _mm256_or_si256(
+            _mm256_or_si256(c0, c1), _mm256_or_si256(c2, c3));
+        if (!_mm256_testz_si256(any, any)) {
+            unsigned mask = static_cast<unsigned>(_mm256_movemask_epi8(c0));
+            if (mask != 0u) {
+                _mm256_zeroupper();
+                return bytes + i + __builtin_ctz(mask);
+            }
+            mask = static_cast<unsigned>(_mm256_movemask_epi8(c1));
+            if (mask != 0u) {
+                _mm256_zeroupper();
+                return bytes + i + 32u + __builtin_ctz(mask);
+            }
+            mask = static_cast<unsigned>(_mm256_movemask_epi8(c2));
+            if (mask != 0u) {
+                _mm256_zeroupper();
+                return bytes + i + 64u + __builtin_ctz(mask);
+            }
+            mask = static_cast<unsigned>(_mm256_movemask_epi8(c3));
             _mm256_zeroupper();
-            return bytes + base + __builtin_ctz(mask);
+            return bytes + i + 96u + __builtin_ctz(mask);
         }
     }
-    if (i + 32 <= count) {
+    for (; i + 32 <= count; i += 32) {
         const __m256i v = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(bytes + i));
         const unsigned m = static_cast<unsigned>(_mm256_movemask_epi8(
@@ -1101,7 +1253,6 @@ inline const Byte* FindByteAvx2(const Byte* bytes, Uint8 target, Size count) noe
             _mm256_zeroupper();
             return bytes + i + __builtin_ctz(m);
         }
-        i += 32;
     }
     if (i < count) {
         const Size tailStart = count - 32;
@@ -1118,6 +1269,79 @@ inline const Byte* FindByteAvx2(const Byte* bytes, Uint8 target, Size count) noe
     return nullptr;
 }
 
+FTL_MEM_INTERNAL_TARGET_AVX2
+inline Size CStringLengthAvx2(const char* text) noexcept {
+    const __m256i zero = _mm256_setzero_si256();
+    const UintPtr raw = reinterpret_cast<UintPtr>(text);
+    UintPtr aligned = raw & ~static_cast<UintPtr>(31u);
+    const unsigned lead = static_cast<unsigned>(raw - aligned);
+    const __m256i first = _mm256_load_si256(
+        reinterpret_cast<const __m256i*>(aligned));
+    unsigned mask = static_cast<unsigned>(_mm256_movemask_epi8(
+        _mm256_cmpeq_epi8(first, zero)));
+    if (lead != 0u) {
+        mask &= ~((1u << lead) - 1u);
+    }
+    if (mask != 0u) {
+        _mm256_zeroupper();
+        return static_cast<Size>(
+            aligned + static_cast<UintPtr>(__builtin_ctz(mask)) - raw);
+    }
+    Size length = 32u - lead;
+    aligned += 32u;
+    for (;;) {
+        if ((aligned & 4095u) > (4096u - 128u)) {
+            const __m256i v0 = _mm256_load_si256(
+                reinterpret_cast<const __m256i*>(aligned));
+            const unsigned m = static_cast<unsigned>(
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, zero)));
+            if (m != 0u) {
+                _mm256_zeroupper();
+                return length + static_cast<Size>(__builtin_ctz(m));
+            }
+            length += 32u;
+            aligned += 32u;
+            continue;
+        }
+        const __m256i v0 = _mm256_load_si256(
+            reinterpret_cast<const __m256i*>(aligned));
+        const __m256i v1 = _mm256_load_si256(
+            reinterpret_cast<const __m256i*>(aligned + 32u));
+        const __m256i v2 = _mm256_load_si256(
+            reinterpret_cast<const __m256i*>(aligned + 64u));
+        const __m256i v3 = _mm256_load_si256(
+            reinterpret_cast<const __m256i*>(aligned + 96u));
+        const __m256i mixed = _mm256_min_epu8(
+            _mm256_min_epu8(v0, v1), _mm256_min_epu8(v2, v3));
+        const __m256i any = _mm256_cmpeq_epi8(mixed, zero);
+        if (!_mm256_testz_si256(any, any)) {
+            unsigned m = static_cast<unsigned>(
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, zero)));
+            if (m != 0u) {
+                _mm256_zeroupper();
+                return length + static_cast<Size>(__builtin_ctz(m));
+            }
+            m = static_cast<unsigned>(
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, zero)));
+            if (m != 0u) {
+                _mm256_zeroupper();
+                return length + 32u + static_cast<Size>(__builtin_ctz(m));
+            }
+            m = static_cast<unsigned>(
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(v2, zero)));
+            if (m != 0u) {
+                _mm256_zeroupper();
+                return length + 64u + static_cast<Size>(__builtin_ctz(m));
+            }
+            m = static_cast<unsigned>(
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(v3, zero)));
+            _mm256_zeroupper();
+            return length + 96u + static_cast<Size>(__builtin_ctz(m));
+        }
+        length += 128u;
+        aligned += 128u;
+    }
+}
 #else
 
 inline bool Avx2Supported() noexcept {
@@ -1162,6 +1386,23 @@ inline void* Copy(void* dst, const void* src, Size count) noexcept {
     }
     Byte* d = static_cast<Byte*>(dst);
     const Byte* s = static_cast<const Byte*>(src);
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (count <= 192) {
+        detail::CopyMediumSse2(d, s, count);
+        return dst;
+    }
+#if defined(FTL_MEM_INTERNAL_AVX2)
+    if (count >= 193 && detail::Avx2Supported()) {
+        detail::CopyAvx2(d, s, count);
+        return dst;
+    }
+#endif
+    if (count <= 256) {
+        detail::CopyMediumSse2(d, s, count);
+        return dst;
+    }
+#else
     if (count <= 32) {
         detail::CopyUpTo32(d, s, count);
         return dst;
@@ -1171,6 +1412,7 @@ inline void* Copy(void* dst, const void* src, Size count) noexcept {
         detail::CopyAvx2(d, s, count);
         return dst;
     }
+#endif
 #endif
     detail::CopyScalar(d, s, count);
     return dst;
@@ -1278,6 +1520,12 @@ inline bool Equal(const void* a, const void* b, Size count) noexcept {
     if (count <= 32) {
         return detail::EqualUpTo32(pa, pb, count);
     }
+#if defined(__x86_64__) && defined(__SSE2__) && !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+    if (count <= 64) {
+        return detail::EqualUpTo64Sse2(pa, pb, count);
+    }
+#endif
 #if defined(FTL_MEM_INTERNAL_AVX2)
     if (count >= detail::Avx2ScanThreshold && detail::Avx2Supported()) {
         return detail::EqualAvx2(pa, pb, count);
@@ -1306,7 +1554,7 @@ inline const void* FindByte(const void* data, int value, Size count) noexcept {
     if (count <= 16) {
         return detail::FindByteSmall(bytes, target, count);
     }
-#if defined(FTL_MEM_INTERNAL_AVX2) && defined(__x86_64__) && \
+#if defined(FTL_MEM_INTERNAL_AVX2) && defined(__x86_64__) && defined(__SSE2__) && \
     !defined(FTL_SIMD_DISABLE_SSE2)
     if (count <= 64) {
         const __m128i needle = _mm_set1_epi8(static_cast<char>(target));
@@ -1484,6 +1732,7 @@ inline const Byte* FindSubstring(const Byte* bytes, Size size,
 #  undef FTL_MEM_INTERNAL_TARGET_AVX2
 #endif
 #if defined(FTL_MEM_INTERNAL_AVX2)
+#  define FTL_MEM_HAS_AVX2 1
 #  undef FTL_MEM_INTERNAL_AVX2
 #endif
 #undef FTL_MEM_NO_BUILTIN

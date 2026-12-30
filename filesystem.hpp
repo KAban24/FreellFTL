@@ -281,7 +281,8 @@ bool ListDirectoryThunk(const char* name, const FileStat& info,
 class FileSystem {
 public:
     FileSystem() noexcept;
-    explicit FileSystem(const FileSystemOps& ops) noexcept;
+    constexpr explicit FileSystem(const FileSystemOps& ops) noexcept
+        : Ops_(ops) {}
     FileSystem(const FileSystem&) noexcept = default;
     FileSystem& operator=(const FileSystem&) noexcept = default;
 
