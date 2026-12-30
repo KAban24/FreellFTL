@@ -641,7 +641,7 @@ Raw syscalls are not automatically faster: `gettid` 211 vs glibc 227 ns; `mmap/m
 
 ### FTL core vs SF tiers vs STL vs hardened STL (stress)
 
-Full methodology, probes, commands and safety matrix: [`STRESS_REPORT.md`](STRESS_REPORT.md). Four deterministic workloads, GCC 16.2.1 `-O3 -DNDEBUG`, taskset CPU, 7 trials; one noisy host; Rust not installed (source `Tests/StressCompare.rs` provided uncompiled/unmeasured — no Rust numbers claimed).
+Full methodology, probes, commands and safety matrix: [`STRESS_REPORT.md`](STRESS_REPORT.md). Four deterministic workloads, GCC 16.2.1 `-O3 -DNDEBUG`, taskset CPU, 7 trials; one noisy host. Rust (`rustc 1.100.1`), Abseil (flat_hash_map/InlinedVector), Boost 1.88 (unordered_flat_map/small_vector), mimalloc and Boost.Asio were added to the comparison on 2026-12-30; see the external-alternatives section below and `STRESS_REPORT.md` section 11.
 
 Median ns/op (final post-optimization pass):
 
@@ -658,7 +658,40 @@ Median ns/op (final post-optimization pass):
 - **FTL core / SF LIGHT** are close; faster than STL release on `entity_sim` (**1.95×/1.92×**) and `map_churn` (**1.73×/1.62×**), at parity on `vector_churn` (4.143/4.213 vs 4.157) and `command_parse` (49.38/48.37 vs 49.54; paired CPU-9 run core 50.68 vs STL 51.64). The previous 1.53× `command_parse` loss is gone; no universal winner — default hashers/container designs differ and ±3% is host noise.
 - **SF cost is workload-dependent:** LIGHT within ~1–7% of core; MEDIUM/HARD add ~1.9–2.6× on allocation/poisoning churn (vector/map), ~8–9% on preallocated entity sim, parity on `command_parse`. SF HARD is faster than STL `_GLIBCXX_DEBUG` on 3/4 workloads (`entity_sim` 46.6 vs 543.3 ns/op = 11.66×, `command_parse` 1.96×, `map_churn` 2.04×) but **slower on `vector_churn`** (9.696 vs 7.652 ns/op = 1.27×) while covering far more bugs.
 - **STL `_GLIBCXX_ASSERTIONS`** is nearly free (~0–5%) but abort-only on libstdc++ container preconditions; no raw-allocation/double-free/numeric tracking. **STL `_GLIBCXX_DEBUG`** costs 1.84–6.46× vs STL release.
-- **Safety matrix (forked probes, Release):** SF LIGHT/MEDIUM/HARD soft-contain vector OOB (log `[FTL-CONT-06]` EN/RU + thread-local sink, vector intact), huge reserve/OOM (`false` + log), map OOM `operator[]` (log + sink); only **HARD** diagnoses raw double-free/invalid SF free (log + ignore, alive); SF Hard Debug traps (`SIGILL`). Core FTL and STL release have silent UB on OOB/double-free/overflow; STL `_GLIBCXX_ASSERTIONS`/debug abort (`SIGABRT`); ASan catches STL heap OOB but **FTL core ASan misses custom mmap-allocator OOB** (no malloc redzones — honest caveat). Missing `find()->` deref still segfaults everywhere non-sanitized. Soft containment is logging + safe fallback, not full memory safety; Rust comparison is architectural only because `rustc` is absent.
+- **Safety matrix (forked probes, Release):** SF LIGHT/MEDIUM/HARD soft-contain vector OOB (log `[FTL-CONT-06]` EN/RU + thread-local sink, vector intact), huge reserve/OOM (`false` + log), map OOM `operator[]` (log + sink); only **HARD** diagnoses raw double-free/invalid SF free (log + ignore, alive); SF Hard Debug traps (`SIGILL`). Core FTL and STL release have silent UB on OOB/double-free/overflow; STL `_GLIBCXX_ASSERTIONS`/debug abort (`SIGABRT`); ASan catches STL heap OOB but **FTL core ASan misses custom mmap-allocator OOB** (no malloc redzones — honest caveat). Missing `find()->` deref still segfaults everywhere non-sanitized. Soft containment is logging + safe fallback, not full memory safety; Rust std was measured on 2026-12-30 with `rustc 1.100.1`; all four stress checksums match FTL/STL exactly.
+
+### External STL alternatives · Abseil, Boost, Rust, mimalloc, Boost.Asio
+
+Measured 2026-12-30 on the same host (AMD Ryzen 9 7845HX, Linux x86-64): `rustc 1.100.1`, Abseil (HEAD snapshot, `absl::flat_hash_map` + `absl::InlinedVector`), Boost 1.88 (`boost::unordered_flat_map` + `boost::container::small_vector`), `mimalloc` (static build), Boost.Asio 1.88, GCC 16.2.1 `-O3 -DNDEBUG`, 7 trials, `taskset -c 2` for single-thread tables; Asio loopback unpinned. Every variant uses identical deterministic inputs and must match checksums (`entity_sim 0x5c5f339f720a7864`, `command_parse 0x8066daf0abfd7fed`, `vector_churn 0x175db760ea74ce03`, `map_churn 0xf9f46d5419f065c0`). Reproduce with `Tools/run_external_compare.sh` (deps via `ABSL_PREFIX`, `BOOST_ROOT`, `MIMALLOC_ROOT`; full commands in `STRESS_REPORT.md` section 11).
+
+Median ns/op (lower is better):
+
+| Workload | FTL core | STL | Abseil | Boost | Rust | FTL ratio vs STL / Abseil / Boost / Rust |
+|---|---:|---:|---:|---:|---:|---|
+| `entity_sim` | **36.65** | 86.28 | 41.33 | 41.06 | 116.26 | 2.35× / 1.13× / 1.12× / 3.17× |
+| `command_parse` | 55.08 | 50.75 | 47.11 | **41.01** | 81.85 | 0.92× / 0.86× / 0.75× / 1.49× |
+| `vector_churn` | **4.07** | 4.25 | 4.59 | 4.50 | 4.21 | 1.04× / 1.13× / 1.10× / 1.03× |
+| `map_churn` | **9.85** | 19.09 | 13.07 | 11.11 | 21.92 | 1.94× / 1.33× / 1.13× / 2.22× |
+
+- **Verdict:** FTL core wins 3 of 4 workloads against all four alternatives and is clearly ahead on hash-map/entity workloads (STL 1.94–2.35×, Rust 2.22–3.17×); Abseil and Boost are close (geomean 1.10×/1.01× FTL). **Boost.Asio/Abseil/Boost win `command_parse`** (Boost 41.01 vs FTL 55.08 ns/op = 1.34× faster) — FTL's string parsing/hash path is the weak spot here. All C++ variants use `std::string`/`std::to_chars`/`std::from_chars` on that row; Rust is slower on strings/hash due to its hash/UTF-8 format path. No universal winner.
+
+Allocator pair ns/op (`Tests/Bench/BenchAlloc.cpp`, 7 trials, CPU 2, identical checksums):
+
+| Workload | FTL `mt` | libc `malloc/free` | mimalloc | Notes |
+|---|---:|---:|---:|---|
+| `batch_churn` (1024 mixed blocks ×768) | 5.92 | 12.58 | **4.53** | FTL 2.12× faster than malloc; mimalloc 1.31× faster than FTL |
+| `single_churn` (allocate+free loop) | 6.21 | **5.50** | 6.43 | malloc wins; FTL 0.89× vs malloc, 1.04× vs mimalloc |
+
+Network loopback HTTP keep-alive (`Tests/Bench/BenchAsio.cpp`, 1500 ms after warmup, common POSIX client; unpinned, one noisy host):
+
+| Server | 4 clients / 2 workers | 8 clients / 4 workers |
+|---|---:|---:|
+| FTL `ftl::net::HighloadServer` (epoll/poll selected best) | 214,282 RPS | 318,253 RPS |
+| Boost.Asio async TCP server (epoll) | **273,377 RPS** | **401,449 RPS** |
+| Asio / FTL | 1.28× | 1.26× |
+
+- **Network verdict:** Boost.Asio is ~26–28% faster on this small-request loopback keep-alive workload; FTL's server is close, zero-STL and self-contained. Results are one noisy host and not a hardware limit.
+- **Asio fairness note:** FTL uses its production `HighloadServer` keep-alive handler; the common client is a blocking POSIX socket harness so the server implementation is the variable. FTL's `Reactor` auto-selects its best backend; Asio uses epoll on Linux.
 
 ---
 
@@ -717,7 +750,7 @@ CI workflows: `.github/workflows/ci.yml` (GCC/Clang Debug/Release, CTest, quicks
 | Utilities | `ftl::random<T>`, `ftl::rng`, `ftl::conv`, `ftl::time` | `random.hpp`, `convert.hpp`, `time.hpp` |
 | Console/FS/mmap | `ftl`, `ftl::fs` | `console.hpp/.cpp`, `filesystem.hpp/.cpp`, `mmap.hpp/.cpp` |
 | Site | — | `site/` (92-page bilingual EN/RU docs, benchmarks, 3D lab, roadmap, community, FTL HTTP server on core `ftl::net::HighloadServer`, zero comments, no external CDN) |
-| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (50 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
+| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (50 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `Tests/Bench/BenchAlloc.cpp`/`BenchAsio.cpp` external comparisons + `Tools/run_external_compare.sh` + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
 
 `FOR_LLM.md` is a compact token-efficient contract for AI agents working on the repository.
 

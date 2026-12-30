@@ -3,16 +3,27 @@
 //   STRESS_VARIANT_CORE - FTL core (ftl.hpp, ftl_core)
 //   STRESS_VARIANT_SF   - FTL SF wrappers (ftl_sf.hpp, ftl)
 //   STRESS_VARIANT_STL  - std containers baseline / hardened builds
+//   STRESS_VARIANT_ABSL - Abseil containers (flat_hash_map, InlinedVector)
+//   STRESS_VARIANT_BOOST - Boost containers (unordered_flat_map, small_vector)
 // The FTL workload paths use only FTL types; std is limited to the STL
 // baseline and the timing/output harness.
 
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STL) || defined(STRESS_VARIANT_ABSL) || \
+    defined(STRESS_VARIANT_BOOST)
+#  define STRESS_VARIANT_STDISH 1
 #  include <charconv>
 #  include <cstddef>
 #  include <cstdint>
 #  include <string>
 #  include <unordered_map>
 #  include <vector>
+#if defined(STRESS_VARIANT_ABSL)
+#  include "absl/container/flat_hash_map.h"
+#  include "absl/container/inlined_vector.h"
+#elif defined(STRESS_VARIANT_BOOST)
+#  include <boost/container/small_vector.hpp>
+#  include <boost/unordered/unordered_flat_map.hpp>
+#endif
 using U8 = std::uint8_t;
 using U32 = std::uint32_t;
 using U64 = std::uint64_t;
@@ -21,8 +32,18 @@ using I64 = std::int64_t;
 using Size = std::size_t;
 using PtrDiff = std::ptrdiff_t;
 using BenchString = std::string;
+#if defined(STRESS_VARIANT_ABSL)
+template <typename T> using BenchVector = absl::InlinedVector<T, 8>;
+template <typename K, typename V>
+using BenchMap = absl::flat_hash_map<K, V>;
+#elif defined(STRESS_VARIANT_BOOST)
+template <typename T> using BenchVector = boost::container::small_vector<T, 8>;
+template <typename K, typename V>
+using BenchMap = boost::unordered_flat_map<K, V>;
+#else
 template <typename T> using BenchVector = std::vector<T>;
 template <typename K, typename V> using BenchMap = std::unordered_map<K, V>;
+#endif
 #elif defined(STRESS_VARIANT_SF)
 #  include "ftl_sf.hpp"
 using U8 = ftl::Uint8;
@@ -48,7 +69,7 @@ using BenchString = ftl::string;
 template <typename T> using BenchVector = ftl::vector<T>;
 template <typename K, typename V> using BenchMap = ftl::hashMap<K, V>;
 #else
-#  error "Define STRESS_VARIANT_CORE, STRESS_VARIANT_SF or STRESS_VARIANT_STL"
+#  error "Define STRESS_VARIANT_CORE, STRESS_VARIANT_SF, STRESS_VARIANT_STL, STRESS_VARIANT_ABSL or STRESS_VARIANT_BOOST"
 #endif
 
 // Timing and output harness.
@@ -100,7 +121,7 @@ inline void VecReserve(Vector& v, Size count) {
 
 template <typename Vector>
 inline void VecErase(Vector& v, Size index) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     v.erase(v.begin() + static_cast<PtrDiff>(index));
 #else
     (void)v.erase(index);
@@ -109,7 +130,7 @@ inline void VecErase(Vector& v, Size index) {
 
 template <typename Vector, typename T>
 inline void VecInsert(Vector& v, Size index, const T& value) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     v.insert(v.begin() + static_cast<PtrDiff>(index), value);
 #else
     (void)v.insert(index, value);
@@ -159,7 +180,7 @@ inline const typename Map::ValueType* MapFindImpl(const Map& m,
 
 template <typename Map, typename Key>
 inline auto MapFind(Map& m, const Key& key) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     return MapFindImpl(m, key, StlFindTag{});
 #else
     return MapFindImpl(m, key, FtlFindTag{});
@@ -168,7 +189,7 @@ inline auto MapFind(Map& m, const Key& key) {
 
 template <typename Map, typename Key>
 inline auto MapFind(const Map& m, const Key& key) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     return MapFindImpl(m, key, StlFindTag{});
 #else
     return MapFindImpl(m, key, FtlFindTag{});
@@ -177,7 +198,7 @@ inline auto MapFind(const Map& m, const Key& key) {
 
 template <typename Map, typename Key, typename Value>
 inline void MapInsert(Map& m, const Key& key, const Value& value) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     (void)m.emplace(key, value);
 #else
     (void)m.insert(key, value);
@@ -203,7 +224,7 @@ inline void AppendLiteral(BenchString& out, const char* text) {
 }
 
 inline void FormatInt(BenchString& out, I64 value) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     char buffer[32];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     AppendChars(out, buffer, static_cast<Size>(result.ptr - buffer));
@@ -217,7 +238,7 @@ inline void FormatInt(BenchString& out, I64 value) {
 }
 
 inline bool ParseInt(const BenchString& token, I64* out) {
-#if defined(STRESS_VARIANT_STL)
+#if defined(STRESS_VARIANT_STDISH)
     const char* first = token.data();
     const char* last = first + token.size();
     I64 value = 0;

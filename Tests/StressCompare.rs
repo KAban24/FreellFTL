@@ -1,6 +1,6 @@
 // Rust standard-library equivalent of the four C++ stress workloads.
-// Prepared for environments where rustc is installed. It was not compiled or
-// measured in the environment that produced STRESS_REPORT.md (rustc absent).
+// Compiled and measured with rustc 1.100.1 (Fedora); same deterministic
+// inputs and checksums as Tests/StressCompare.cpp.
 //
 // Build: rustc -O Tests/StressCompare.rs -o stress_compare_rs
 // Run:   ./stress_compare_rs [trials]
