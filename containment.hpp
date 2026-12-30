@@ -166,7 +166,7 @@ inline void atomicStoreRelease(u32& target, u32 value) noexcept {
     __atomic_store_n(&target, value, __ATOMIC_RELEASE);
 #elif defined(_MSC_VER)
 #  if defined(_M_ARM64)
-    __dmb(_ARM64_BARRIER_ISHST);
+    __dmb(_ARM64_BARRIER_ISH);
 #  else
     _ReadWriteBarrier();
 #  endif

@@ -189,7 +189,7 @@ FTL_OSDEV_ALWAYS_INLINE void releaseBarrier() noexcept {
 #  if defined(_M_X64) || defined(_M_IX86)
     _ReadWriteBarrier();
 #  elif defined(_M_ARM64)
-    __dmb(_ARM64_BARRIER_ISHST);
+    __dmb(_ARM64_BARRIER_ISH);
 #  else
 #    error "FTL osdev: unsupported MSVC architecture for releaseBarrier"
 #  endif

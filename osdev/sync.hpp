@@ -4,6 +4,7 @@
 // Zero syscalls, zero CRT, zero futex/POSIX dependencies.
 
 #include "../types.hpp"
+#include "../traits.hpp"
 #include "config.hpp"
 
 #if defined(_MSC_VER)
@@ -170,7 +171,7 @@ inline void msvcStoreBits(T* address, const T& value,
         (void)msvcExchangeBits(address, value);
         return;
     }
-    __dmb(_ARM64_BARRIER_ISHST);
+    __dmb(_ARM64_BARRIER_ISH);
     *reinterpret_cast<volatile Bits*>(address) = bits;
 #else
 #  error "FTL osdev: unsupported MSVC architecture for atomic store"
@@ -219,6 +220,13 @@ inline bool msvcCompareExchangeBits(T* address, T& expected,
 // Minimal freestanding atomic<T> wrapper built directly on compiler builtins.
 template <typename T>
 class atomic {
+    static_assert(IsTriviallyCopyableV<T>,
+                  "atomic<T> requires a trivially copyable type");
+    static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+                      sizeof(T) == 8,
+                  "atomic<T> supports 1, 2, 4 and 8 byte types");
+    static_assert(alignof(T) >= sizeof(T),
+                  "atomic<T> requires natural alignment");
 public:
     constexpr atomic() noexcept = default;
     constexpr explicit atomic(T initial) noexcept : value_(initial) {}
