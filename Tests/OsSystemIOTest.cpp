@@ -341,11 +341,18 @@ void TestPipeBrokenPipe() {
     CHECK(!broken.IsValid());
 
     Pipe nonBlockingBroken;
+#if defined(_WIN32)
+    CHECK(nonBlockingBroken.Open(PipeFlags::NonBlocking) ==
+          Error::NotSupported);
+    CHECK(!nonBlockingBroken.IsValid());
+    CHECK(nonBlockingBroken.LastError() == Error::NotSupported);
+#else
     CHECK(nonBlockingBroken.Open(PipeFlags::NonBlocking) == Error::None);
     CHECK(nonBlockingBroken.CloseRead() == Error::None);
     CHECK(nonBlockingBroken.WriteSome(&value, 1, &written) ==
           Error::BrokenPipe);
     CHECK(nonBlockingBroken.Close() == Error::None);
+#endif
 #endif
 }
 

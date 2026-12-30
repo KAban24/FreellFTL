@@ -1,3 +1,4 @@
+#define FTL_REACTOR_TEST_HOOKS 1
 #include "reactor.hpp"
 #include "network.hpp"
 #include "sys.hpp"
@@ -660,6 +661,168 @@ void RunUringDirect() {
     std::fflush(stdout);
 }
 
+#if !defined(_WIN32)
+struct ReactorWakeFailCtx {
+    bool FailNext = false;
+};
+
+bool ReactorHookFailQueuePollAdd(void* raw) noexcept {
+    ReactorWakeFailCtx* context = static_cast<ReactorWakeFailCtx*>(raw);
+    if (context->FailNext) {
+        context->FailNext = false;
+        return true;
+    }
+    return false;
+}
+
+struct ReactorEnterEintrCtx {
+    std::atomic<bool> Armed{true};
+};
+
+long ReactorHookEnterEintrOnce(void* raw, long fd, u32 toSubmit,
+                               u32 minComplete, u32 flags, long arg,
+                               long argSize) noexcept {
+    ReactorEnterEintrCtx* context =
+        static_cast<ReactorEnterEintrCtx*>(raw);
+    if (toSubmit > 0 &&
+        context->Armed.exchange(false, std::memory_order_acq_rel)) {
+        return -4;
+    }
+    return ftl::sys::RawSyscall(
+        reactor_detail::kSysIoUringEnter, fd, static_cast<long>(toSubmit),
+        static_cast<long>(minComplete), static_cast<long>(flags), arg,
+        argSize);
+}
+
+void TestUringWakeFaultPaths() {
+    IoUringBackend<16> probe;
+    if (probe.Init() != ReactorError::None || !probe.IsValid() ||
+        probe.UsingFallback()) {
+        std::printf("[SKIP] io_uring wake fault paths unavailable\n");
+        std::fflush(stdout);
+        return;
+    }
+    (void)probe.Close();
+    int fds[2] = {-1, -1};
+    CHECK(::pipe(fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(!ring.UsingFallback());
+    using Completion = IoUringBackend<16>::Completion;
+    ReactorWakeFailCtx failCtx;
+    failCtx.FailNext = true;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &failCtx;
+    hooks.FailQueuePollAdd = &ReactorHookFailQueuePollAdd;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    CHECK(ring.Wake() == ReactorError::None);
+    Result<Completion> result = ring.WaitCompletion(100);
+    CHECK(result.error == ReactorError::Interrupted);
+    CHECK(!failCtx.FailNext);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    std::thread waker([&ring]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        (void)ring.Wake();
+    });
+    const Clock::time_point wakeStart = Clock::now();
+    const Result<Completion> waited = ring.WaitCompletion(-1);
+    waker.join();
+    CHECK(waited.error == ReactorError::Interrupted);
+    CHECK(ElapsedMs(wakeStart) < 500);
+
+    char byte = 0;
+    char pendingByte = 0;
+    CHECK(::write(fds[1], "q", 1) == 1);
+    CHECK(ring.SubmitRead(static_cast<ReactorFd>(fds[0]), &byte, 1,
+                          0x777u) == ReactorError::None);
+    CHECK(ring.Submit() == ReactorError::None);
+    CHECK(ring.SubmitRead(static_cast<ReactorFd>(fds[0]), &pendingByte, 1,
+                          0x778u) == ReactorError::None);
+    ReactorEnterEintrCtx eintrCtx;
+    hooks.Context = &eintrCtx;
+    hooks.Enter = &ReactorHookEnterEintrOnce;
+    hooks.FailQueuePollAdd = nullptr;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    result = ring.WaitCompletion(100);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(result.error == ReactorError::None);
+    CHECK(result.value.UserData == 0x777u);
+    CHECK(result.value.Result == 1);
+    CHECK(byte == 'q');
+    CHECK(!eintrCtx.Armed.load());
+    (void)ring.Close();
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+
+    int readyFds[2] = {-1, -1};
+    CHECK(::pipe(readyFds) == 0);
+    IoUringBackend<16> readyRing;
+    CHECK(readyRing.Init() == ReactorError::None);
+    CHECK(!readyRing.UsingFallback());
+    Event events[4];
+    CHECK(readyRing.Add(static_cast<ReactorFd>(readyFds[0]),
+                        Interest::Readable, ReactorToken(0x42u)) ==
+          ReactorError::None);
+    CHECK(::write(readyFds[1], "r", 1) == 1);
+    CHECK(readyRing.Wake() == ReactorError::None);
+    ReactorWakeFailCtx readyFail;
+    readyFail.FailNext = true;
+    hooks = reactor_detail::IoUringTestHooks{};
+    hooks.Context = &readyFail;
+    hooks.FailQueuePollAdd = &ReactorHookFailQueuePollAdd;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    Result<ReadyEvents> ready =
+        readyRing.Wait(Span<Event>(events, 4), 200);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value.Count == 1);
+    CHECK(ready.value[0].Token.UserData == 0x42u);
+    CHECK(!readyFail.FailNext);
+    char drain = 0;
+    CHECK(::read(readyFds[0], &drain, 1) == 1);
+
+    std::thread readyWaker([&readyRing]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        (void)readyRing.Wake();
+    });
+    const Clock::time_point readyWakeStart = Clock::now();
+    ready = readyRing.Wait(Span<Event>(events, 4), -1);
+    readyWaker.join();
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value.Count == 0);
+    CHECK(ElapsedMs(readyWakeStart) < 500);
+
+    int readyFds2[2] = {-1, -1};
+    CHECK(::pipe(readyFds2) == 0);
+    CHECK(::write(readyFds2[1], "s", 1) == 1);
+    CHECK(readyRing.Add(static_cast<ReactorFd>(readyFds2[0]),
+                        Interest::Readable, ReactorToken(0x55u)) ==
+          ReactorError::None);
+    char secondByte = 0;
+    CHECK(readyRing.SubmitRead(static_cast<ReactorFd>(readyFds2[0]),
+                               &secondByte, 1, 0x779u) ==
+          ReactorError::None);
+    ReactorEnterEintrCtx readyEintr;
+    hooks = reactor_detail::IoUringTestHooks{};
+    hooks.Context = &readyEintr;
+    hooks.Enter = &ReactorHookEnterEintrOnce;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    ready = readyRing.Wait(Span<Event>(events, 4), 200);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value.Count == 1);
+    CHECK(ready.value[0].Token.UserData == 0x55u);
+    CHECK(!readyEintr.Armed.load());
+    (void)readyRing.Close();
+    (void)::close(readyFds[0]);
+    (void)::close(readyFds[1]);
+    (void)::close(readyFds2[0]);
+    (void)::close(readyFds2[1]);
+    std::printf("[ OK ] io_uring wake rearm/flush fault paths\n");
+    std::fflush(stdout);
+}
+#endif
+
 void CheckKqueueStub() {
     if (KqueueBackend::kAvailable) {
         return;
@@ -708,6 +871,9 @@ int main() {
     RunEcho<SelectBackend<64>>("select");
     RunEcho<IoUringBackend<64>>("io_uring");
     RunUringDirect();
+#if !defined(_WIN32)
+    TestUringWakeFaultPaths();
+#endif
     CheckKqueueStub();
     std::printf("[ OK ] ReactorTest passed %d checks\n", gChecks);
     std::fflush(stdout);

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(_WIN32) && !defined(FD_SETSIZE)
+#  define FD_SETSIZE 2048
+#endif
+
 // Unified static-dispatch readiness reactor: epoll, io_uring, kqueue, poll, select.
 // Единый реактор готовности со статической диспетчеризацией: epoll, io_uring, kqueue, poll, select.
 //
@@ -14,6 +18,12 @@
 #include "span.hpp"
 #include "sys.hpp"
 #include "os/error.hpp"
+
+#if defined(_WIN32)
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#  include <io.h>
+#endif
 
 #ifndef FTL_REACTOR_TEST_HOOKS
 #define FTL_REACTOR_TEST_HOOKS 0
@@ -49,9 +59,19 @@
 #  include <sys/event.h>
 #endif
 
+#if FTL_REACTOR_BSD && defined(EVFILT_USER) && defined(NOTE_TRIGGER)
+#  define FTL_REACTOR_KQUEUE_USER_WAKE 1
+#else
+#  define FTL_REACTOR_KQUEUE_USER_WAKE 0
+#endif
+
 namespace ftl::sf::net {
 
+#if defined(_WIN32)
+using ReactorFd = ftl::UintPtr;
+#else
 using ReactorFd = int;
+#endif
 using ReactorError = ftl::os::Error;
 using ftl::os::Result;
 
@@ -156,6 +176,58 @@ namespace reactor_detail {
 
 inline constexpr u64 kWakeToken = ~u64{0};
 
+#if defined(_WIN32)
+inline constexpr ReactorFd kInvalidReactorFd = ~ReactorFd{0};
+inline constexpr bool IsInvalidReactorFd(ReactorFd fd) noexcept {
+    return fd == kInvalidReactorFd;
+}
+
+inline constexpr ReactorError MapWinsockError(i32 code) noexcept {
+    if (code == 0) {
+        return ReactorError::None;
+    }
+    if (code == WSAEWOULDBLOCK) {
+        return ReactorError::WouldBlock;
+    }
+    if (code == WSAEINTR) {
+        return ReactorError::Interrupted;
+    }
+    if (code == WSAETIMEDOUT) {
+        return ReactorError::TimedOut;
+    }
+    if (code == WSAEINVAL || code == WSAEFAULT) {
+        return ReactorError::InvalidArgument;
+    }
+    if (code == WSAENOTSOCK || code == WSAESHUTDOWN ||
+        code == WSAECONNRESET || code == WSAECONNABORTED ||
+        code == WSAENOTCONN) {
+        return ReactorError::Closed;
+    }
+    if (code == WSAEACCES) {
+        return ReactorError::PermissionDenied;
+    }
+    if (code == WSAENOBUFS || code == WSAEMFILE) {
+        return ReactorError::Busy;
+    }
+    if (code == WSAEADDRINUSE || code == WSAEADDRNOTAVAIL) {
+        return ReactorError::Busy;
+    }
+    if (code == WSAEAFNOSUPPORT || code == WSAEPROTONOSUPPORT ||
+        code == WSAEOPNOTSUPP) {
+        return ReactorError::NotSupported;
+    }
+    if (code == WSAEMSGSIZE) {
+        return ReactorError::Overflow;
+    }
+    return ReactorError::IoError;
+}
+#else
+inline constexpr ReactorFd kInvalidReactorFd = -1;
+inline constexpr bool IsInvalidReactorFd(ReactorFd fd) noexcept {
+    return fd < 0;
+}
+#endif
+
 inline constexpr bool RawIsError(long result) noexcept {
     return result < 0 && result >= -4095;
 }
@@ -231,6 +303,16 @@ inline void StoreU32Release(u32* address, u32 value) noexcept {
     __atomic_store_n(address, value, __ATOMIC_RELEASE);
 #else
     *static_cast<volatile u32*>(address) = value;
+#endif
+}
+
+inline u32 ExchangeU32AcqRel(u32* address, u32 value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_exchange_n(address, value, __ATOMIC_ACQ_REL);
+#else
+    return static_cast<u32>(::InterlockedExchange(
+        reinterpret_cast<volatile long*>(address),
+        static_cast<long>(value)));
 #endif
 }
 
@@ -353,12 +435,155 @@ private:
 #else
 class WakePipe {
 public:
-    ReactorError Open() noexcept { return ReactorError::NotSupported; }
-    ReactorError Close() noexcept { return ReactorError::None; }
-    ReactorError Wake() noexcept { return ReactorError::NotSupported; }
-    ReactorError Drain() noexcept { return ReactorError::NotSupported; }
+    WakePipe() noexcept = default;
+    ~WakePipe() noexcept { (void)Close(); }
+    WakePipe(const WakePipe&) = delete;
+    WakePipe& operator=(const WakePipe&) = delete;
+
+    ReactorError Open() noexcept {
+        if (ReadSock_ != INVALID_SOCKET || WriteSock_ != INVALID_SOCKET) {
+            return ReactorError::None;
+        }
+        if (!EnsureWinsock()) {
+            return ReactorError::NotSupported;
+        }
+        SOCKET readSock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (readSock == INVALID_SOCKET) {
+            return MapWinsockError(::WSAGetLastError());
+        }
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        if (::bind(readSock,
+                   reinterpret_cast<const sockaddr*>(&address),
+                   static_cast<int>(sizeof(address))) != 0) {
+            const i32 error = ::WSAGetLastError();
+            (void)::closesocket(readSock);
+            return MapWinsockError(error);
+        }
+        int addressLength = static_cast<int>(sizeof(address));
+        if (::getsockname(readSock, reinterpret_cast<sockaddr*>(&address),
+                          &addressLength) != 0) {
+            const i32 error = ::WSAGetLastError();
+            (void)::closesocket(readSock);
+            return MapWinsockError(error);
+        }
+        SOCKET writeSock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (writeSock == INVALID_SOCKET) {
+            const i32 error = ::WSAGetLastError();
+            (void)::closesocket(readSock);
+            return MapWinsockError(error);
+        }
+        if (::connect(writeSock,
+                      reinterpret_cast<const sockaddr*>(&address),
+                      static_cast<int>(sizeof(address))) != 0) {
+            const i32 error = ::WSAGetLastError();
+            (void)::closesocket(readSock);
+            (void)::closesocket(writeSock);
+            return MapWinsockError(error);
+        }
+        if (!MakeNonBlocking(readSock) || !MakeNonBlocking(writeSock)) {
+            const i32 error = ::WSAGetLastError();
+            (void)::closesocket(readSock);
+            (void)::closesocket(writeSock);
+            return MapWinsockError(error);
+        }
+        (void)::SetHandleInformation(reinterpret_cast<HANDLE>(readSock),
+                                     HANDLE_FLAG_INHERIT, 0);
+        (void)::SetHandleInformation(reinterpret_cast<HANDLE>(writeSock),
+                                     HANDLE_FLAG_INHERIT, 0);
+        ReadSock_ = readSock;
+        WriteSock_ = writeSock;
+        return ReactorError::None;
+    }
+
+    ReactorError Close() noexcept {
+        if (ReadSock_ != INVALID_SOCKET) {
+            (void)::closesocket(ReadSock_);
+            ReadSock_ = INVALID_SOCKET;
+        }
+        if (WriteSock_ != INVALID_SOCKET) {
+            (void)::closesocket(WriteSock_);
+            WriteSock_ = INVALID_SOCKET;
+        }
+        return ReactorError::None;
+    }
+
+    ReactorError Wake() noexcept {
+        if (WriteSock_ == INVALID_SOCKET) {
+            return ReactorError::Closed;
+        }
+        const char byte = 1;
+        for (;;) {
+            const int result = ::send(WriteSock_, &byte, 1, 0);
+            if (result == 1) {
+                return ReactorError::None;
+            }
+            if (result == SOCKET_ERROR) {
+                const i32 error = ::WSAGetLastError();
+                if (error == WSAEINTR) {
+                    continue;
+                }
+                if (error == WSAEWOULDBLOCK || error == WSAENOBUFS) {
+                    return ReactorError::None;
+                }
+                return MapWinsockError(error);
+            }
+            return ReactorError::IoError;
+        }
+    }
+
+    ReactorError Drain() noexcept {
+        if (ReadSock_ == INVALID_SOCKET) {
+            return ReactorError::Closed;
+        }
+        char buffer[64];
+        for (;;) {
+            const int result = ::recv(ReadSock_, buffer,
+                                      static_cast<int>(sizeof(buffer)), 0);
+            if (result > 0) {
+                continue;
+            }
+            if (result == 0) {
+                return ReactorError::None;
+            }
+            const i32 error = ::WSAGetLastError();
+            if (error == WSAEWOULDBLOCK) {
+                return ReactorError::None;
+            }
+            if (error == WSAEINTR) {
+                continue;
+            }
+            return MapWinsockError(error);
+        }
+    }
+
+    SOCKET ReadSocket() const noexcept { return ReadSock_; }
+    SOCKET WriteSocket() const noexcept { return WriteSock_; }
     int ReadFd() const noexcept { return -1; }
     int WriteFd() const noexcept { return -1; }
+
+private:
+    static bool EnsureWinsock() noexcept {
+        struct Runtime {
+            bool Ok = false;
+            Runtime() noexcept {
+                WSADATA data{};
+                Ok = ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
+            }
+        };
+        static const Runtime runtime;
+        return runtime.Ok;
+    }
+
+    static bool MakeNonBlocking(SOCKET socket) noexcept {
+        u_long mode = 1;
+        return ::ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) == 0;
+    }
+
+    SOCKET ReadSock_ = INVALID_SOCKET;
+    SOCKET WriteSock_ = INVALID_SOCKET;
 };
 #endif
 
@@ -460,7 +685,7 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
         for (usize i = 0; i < Count_; ++i) {
@@ -609,7 +834,7 @@ public:
 
 private:
     struct Entry {
-        ReactorFd Fd = -1;
+        ReactorFd Fd = reactor_detail::kInvalidReactorFd;
         Interest Mask = Interest::None;
         ReactorToken Token{};
     };
@@ -638,16 +863,26 @@ private:
 template <usize Capacity = 1024>
 class SelectBackend {
 public:
+#if defined(_WIN32)
+    static_assert(Capacity > 0 &&
+                      Capacity <= static_cast<usize>(FD_SETSIZE) - 1,
+                  "SelectBackend capacity is limited by FD_SETSIZE");
+#else
     static_assert(Capacity > 0 && Capacity <= 1024,
                   "SelectBackend capacity is limited by FD_SETSIZE (1024)");
+#endif
     static constexpr usize kFdSetSize = 1024;
     static constexpr const char* Name() noexcept { return "select"; }
     static constexpr usize CapacityValue() noexcept { return Capacity; }
-#if !defined(_WIN32)
-    static constexpr bool kAvailable = true;
+#if defined(_WIN32)
+    static constexpr usize kMaxEntries =
+        Capacity < (static_cast<usize>(FD_SETSIZE) - 1)
+            ? Capacity
+            : (static_cast<usize>(FD_SETSIZE) - 1);
 #else
-    static constexpr bool kAvailable = false;
+    static constexpr usize kMaxEntries = Capacity;
 #endif
+    static constexpr bool kAvailable = true;
 
     SelectBackend() noexcept = default;
     ~SelectBackend() noexcept { (void)Close(); }
@@ -655,7 +890,6 @@ public:
     SelectBackend& operator=(const SelectBackend&) = delete;
 
     ReactorError Init() noexcept {
-#if !defined(_WIN32)
         if (Valid_) {
             return ReactorError::None;
         }
@@ -664,25 +898,21 @@ public:
             LastError_ = error;
             return error;
         }
+#if !defined(_WIN32)
         if (Wake_.ReadFd() < 0 || Wake_.ReadFd() >= static_cast<int>(kFdSetSize) ||
             Wake_.WriteFd() < 0 || Wake_.WriteFd() >= static_cast<int>(kFdSetSize)) {
             (void)Wake_.Close();
             LastError_ = ReactorError::Overflow;
             return LastError_;
         }
+#endif
         LastError_ = ReactorError::None;
         Valid_ = true;
         return ReactorError::None;
-#else
-        LastError_ = ReactorError::NotSupported;
-        return LastError_;
-#endif
     }
 
     ReactorError Close() noexcept {
-#if !defined(_WIN32)
         (void)Wake_.Close();
-#endif
         Count_ = 0;
         Valid_ = false;
         LastError_ = ReactorError::None;
@@ -699,20 +929,40 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0 || fd >= static_cast<int>(kFdSetSize)) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
+#if defined(_WIN32)
+        const bool isSocket = WinIsSocket(fd);
+        HANDLE pipeHandle = INVALID_HANDLE_VALUE;
+        if (!isSocket) {
+            pipeHandle = WinCrtHandle(fd);
+            if (pipeHandle == INVALID_HANDLE_VALUE) {
+                return ReactorError::InvalidArgument;
+            }
+        }
+#else
+        if (fd >= static_cast<ReactorFd>(kFdSetSize)) {
+            return ReactorError::InvalidArgument;
+        }
+#endif
         for (usize i = 0; i < Count_; ++i) {
             if (Entries_[i].Fd == fd) {
                 return ReactorError::AlreadyExists;
             }
         }
-        if (Count_ >= Capacity) {
+        if (Count_ >= kMaxEntries) {
             return ReactorError::Overflow;
         }
-        Entries_[Count_].Fd = fd;
-        Entries_[Count_].Mask = interest;
-        Entries_[Count_].Token = token;
+        Entry& entry = Entries_[Count_];
+        entry = Entry{};
+        entry.Fd = fd;
+        entry.Mask = interest;
+        entry.Token = token;
+#if defined(_WIN32)
+        entry.IsSocket = isSocket;
+        entry.Handle = pipeHandle;
+#endif
         ++Count_;
         return ReactorError::None;
     }
@@ -755,7 +1005,9 @@ public:
         if (out.empty()) {
             return reactor_detail::MakeWaitError(ReactorError::InvalidArgument);
         }
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        return WaitWindows(out, timeoutMs);
+#else
         fd_set readSet;
         fd_set writeSet;
         fd_set exceptSet;
@@ -820,15 +1072,12 @@ public:
             if (mask == EventMask::None) {
                 continue;
             }
-            Event event;
+            Event& event = out[ready.Count];
             event.Token = Entries_[i].Token;
             event.Ready = mask;
-            out[ready.Count] = event;
             ++ready.Count;
         }
         return Result<ReadyEvents>(static_cast<ReadyEvents&&>(ready));
-#else
-        return reactor_detail::MakeWaitError(ReactorError::NotSupported);
 #endif
     }
 
@@ -848,9 +1097,13 @@ public:
 
 private:
     struct Entry {
-        ReactorFd Fd = -1;
+        ReactorFd Fd = reactor_detail::kInvalidReactorFd;
         Interest Mask = Interest::None;
         ReactorToken Token{};
+#if defined(_WIN32)
+        bool IsSocket = false;
+        HANDLE Handle = INVALID_HANDLE_VALUE;
+#endif
     };
 
     usize Find(ReactorFd fd) const noexcept {
@@ -861,6 +1114,192 @@ private:
         }
         return Capacity;
     }
+
+#if defined(_WIN32)
+    static bool WinIsSocket(ReactorFd fd) noexcept {
+        int type = 0;
+        int typeLength = static_cast<int>(sizeof(type));
+        return ::getsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_TYPE,
+                            reinterpret_cast<char*>(&type),
+                            &typeLength) == 0;
+    }
+
+    static HANDLE WinCrtHandle(ReactorFd fd) noexcept {
+        if (fd > static_cast<ReactorFd>(0x7FFFFFFFu)) {
+            return INVALID_HANDLE_VALUE;
+        }
+        const ftl::IntPtr raw = static_cast<ftl::IntPtr>(
+            ::_get_osfhandle(static_cast<int>(fd)));
+        if (raw == -1) {
+            return INVALID_HANDLE_VALUE;
+        }
+        return reinterpret_cast<HANDLE>(raw);
+    }
+
+    static EventMask PipeMask(const Entry& entry) noexcept {
+        EventMask mask = EventMask::None;
+        if (entry.Handle == INVALID_HANDLE_VALUE ||
+            entry.Handle == nullptr) {
+            return mask;
+        }
+        if (HasInterest(entry.Mask, Interest::Readable)) {
+            DWORD available = 0;
+            if (::PeekNamedPipe(entry.Handle, nullptr, 0, nullptr,
+                                &available, nullptr) != 0) {
+                if (available > 0) {
+                    mask |= EventMask::Readable;
+                }
+            } else {
+                const DWORD error = ::GetLastError();
+                if (error == ERROR_BROKEN_PIPE ||
+                    error == ERROR_PIPE_NOT_CONNECTED) {
+                    mask |= EventMask::Readable | EventMask::HangUp;
+                }
+            }
+        }
+        if (HasInterest(entry.Mask, Interest::Writable)) {
+            mask |= EventMask::Writable;
+        }
+        return mask;
+    }
+
+    Result<ReadyEvents> WaitWindows(Span<Event> out,
+                                    i32 timeoutMs) noexcept {
+        bool hasPipes = false;
+        for (usize i = 0; i < Count_; ++i) {
+            if (!Entries_[i].IsSocket) {
+                hasPipes = true;
+                break;
+            }
+        }
+        const u64 deadlineNs =
+            timeoutMs > 0
+                ? static_cast<u64>(ftl::sys::MonotonicNs()) +
+                      static_cast<u64>(timeoutMs) * static_cast<u64>(1000000)
+                : 0;
+        for (;;) {
+            fd_set readSet;
+            fd_set writeSet;
+            fd_set exceptSet;
+            FD_ZERO(&readSet);
+            FD_ZERO(&writeSet);
+            FD_ZERO(&exceptSet);
+            const SOCKET wakeSocket = Wake_.ReadSocket();
+            bool anySocket = false;
+            if (wakeSocket != INVALID_SOCKET) {
+                FD_SET(wakeSocket, &readSet);
+                anySocket = true;
+            }
+            for (usize i = 0; i < Count_; ++i) {
+                const Entry& entry = Entries_[i];
+                if (!entry.IsSocket) {
+                    continue;
+                }
+                const SOCKET socket = static_cast<SOCKET>(entry.Fd);
+                if (HasInterest(entry.Mask, Interest::Readable)) {
+                    FD_SET(socket, &readSet);
+                }
+                if (HasInterest(entry.Mask, Interest::Writable)) {
+                    FD_SET(socket, &writeSet);
+                }
+                FD_SET(socket, &exceptSet);
+                anySocket = true;
+            }
+            timeval timeout{};
+            timeval* timeoutPtr = nullptr;
+            if (hasPipes) {
+                i32 sliceMs = 1;
+                if (timeoutMs == 0) {
+                    sliceMs = 0;
+                } else if (timeoutMs > 0) {
+                    const u64 now =
+                        static_cast<u64>(ftl::sys::MonotonicNs());
+                    if (now >= deadlineNs) {
+                        sliceMs = 0;
+                    } else {
+                        const u64 remainingNs = deadlineNs - now;
+                        const u64 remainingMs =
+                            (remainingNs + static_cast<u64>(999999)) /
+                            static_cast<u64>(1000000);
+                        sliceMs = remainingMs > 1ull
+                                      ? 1
+                                      : static_cast<i32>(remainingMs);
+                    }
+                }
+                timeout.tv_sec = 0;
+                timeout.tv_usec =
+                    static_cast<decltype(timeout.tv_usec)>(sliceMs * 1000);
+                timeoutPtr = &timeout;
+            } else if (timeoutMs >= 0) {
+                timeout.tv_sec =
+                    static_cast<decltype(timeout.tv_sec)>(timeoutMs / 1000);
+                timeout.tv_usec =
+                    static_cast<decltype(timeout.tv_usec)>(
+                        (timeoutMs % 1000) * 1000);
+                timeoutPtr = &timeout;
+            }
+            if (anySocket) {
+                const int result = ::select(
+                    0, &readSet, &writeSet, &exceptSet, timeoutPtr);
+                if (result == SOCKET_ERROR) {
+                    const i32 error = ::WSAGetLastError();
+                    if (error == WSAEINTR) {
+                        return reactor_detail::MakeWaitError(
+                            ReactorError::Interrupted);
+                    }
+                    return reactor_detail::MakeWaitError(
+                        reactor_detail::MapWinsockError(error));
+                }
+            }
+            bool woke = false;
+            if (wakeSocket != INVALID_SOCKET &&
+                FD_ISSET(wakeSocket, &readSet)) {
+                (void)Wake_.Drain();
+                woke = true;
+            }
+            ReadyEvents ready(out, 0);
+            for (usize i = 0; i < Count_ && ready.Count < out.size(); ++i) {
+                const Entry& entry = Entries_[i];
+                EventMask mask = EventMask::None;
+                if (entry.IsSocket) {
+                    const SOCKET socket = static_cast<SOCKET>(entry.Fd);
+                    if (FD_ISSET(socket, &readSet)) {
+                        mask |= EventMask::Readable;
+                    }
+                    if (FD_ISSET(socket, &writeSet)) {
+                        mask |= EventMask::Writable;
+                    }
+                    if (FD_ISSET(socket, &exceptSet)) {
+                        mask |= EventMask::Error;
+                    }
+                } else {
+                    mask = PipeMask(entry);
+                }
+                if (mask == EventMask::None) {
+                    continue;
+                }
+                Event& event = out[ready.Count];
+                event.Token = entry.Token;
+                event.Ready = mask;
+                ++ready.Count;
+            }
+            if (ready.Count > 0 || woke) {
+                return Result<ReadyEvents>(
+                    static_cast<ReadyEvents&&>(ready));
+            }
+            if (timeoutMs == 0) {
+                return reactor_detail::MakeReady(out, 0);
+            }
+            if (!hasPipes) {
+                return reactor_detail::MakeReady(out, 0);
+            }
+            if (timeoutMs > 0 &&
+                static_cast<u64>(ftl::sys::MonotonicNs()) >= deadlineNs) {
+                return reactor_detail::MakeReady(out, 0);
+            }
+        }
+    }
+#endif
 
     Entry Entries_[Capacity];
     usize Count_ = 0;
@@ -953,7 +1392,9 @@ public:
     bool UsingFallback() const noexcept { return UsingFallback_; }
     ReactorError FallbackReason() const noexcept { return FallbackReason_; }
     ReactorFd NativeHandle() const noexcept {
-        return UsingFallback_ ? -1 : EpollFd_;
+        return UsingFallback_
+                   ? reactor_detail::kInvalidReactorFd
+                   : static_cast<ReactorFd>(EpollFd_);
     }
     const char* ActiveBackendName() const noexcept {
         return UsingFallback_ ? Fallback_.ActiveBackendName() : Name();
@@ -966,7 +1407,7 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
 #if FTL_REACTOR_RAW_LINUX
@@ -987,7 +1428,7 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
 #if FTL_REACTOR_RAW_LINUX
@@ -1008,7 +1449,7 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
 #if FTL_REACTOR_RAW_LINUX
@@ -1052,10 +1493,9 @@ public:
                 woke = true;
                 continue;
             }
-            Event event;
+            Event& event = out[ready.Count];
             event.Token = ReactorToken(native.Data);
             event.Ready = EpollToEventMask(native.Events);
-            out[ready.Count] = event;
             ++ready.Count;
         }
         if (woke) {
@@ -1117,17 +1557,11 @@ private:
     static constexpr u32 kEpollEt = 1u << 31;
     static constexpr u32 kEpollOneShot = 1u << 30;
 
-#  if defined(__x86_64__)
     struct __attribute__((packed)) RawEvent {
         u32 Events;
         u64 Data;
     };
-#  else
-    struct RawEvent {
-        u32 Events;
-        u64 Data;
-    };
-#  endif
+    static_assert(sizeof(RawEvent) == 12, "epoll_event ABI size");
 
     long EpollCtl(long operation, int fd, RawEvent* event) noexcept {
         return ftl::sys::RawSyscall(kSysEpollCtl,
@@ -1171,19 +1605,14 @@ private:
     }
 
     static EventMask EpollToEventMask(u32 events) noexcept {
-        EventMask mask = EventMask::None;
-        if ((events & 0x001u) != 0) {
-            mask |= EventMask::Readable;
-        }
-        if ((events & 0x004u) != 0) {
-            mask |= EventMask::Writable;
-        }
-        if ((events & 0x002u) != 0) {
-            mask |= EventMask::Priority;
-        }
-        if ((events & 0x008u) != 0) {
-            mask |= EventMask::Error;
-        }
+        static constexpr u32 kLowMap[16] = {
+            0u,  1u,  32u, 33u,
+            2u,  3u,  34u, 35u,
+            4u,  5u,  36u, 37u,
+            6u,  7u,  38u, 39u
+        };
+        EventMask mask =
+            static_cast<EventMask>(kLowMap[events & 0x000Fu]);
         if ((events & (0x010u | 0x2000u)) != 0) {
             mask |= EventMask::HangUp;
         }
@@ -1253,8 +1682,8 @@ private:
     }
 
     PollBackend<1024> Fallback_{};
-    ReactorFd EpollFd_ = -1;
-    ReactorFd WakeFd_ = -1;
+    int EpollFd_ = -1;
+    int WakeFd_ = -1;
     bool Valid_ = false;
     bool UsingFallback_ = false;
     ReactorError LastError_ = ReactorError::None;
@@ -1288,6 +1717,20 @@ public:
         if (flags >= 0) {
             (void)::fcntl(QueueFd_, F_SETFD, flags | FD_CLOEXEC);
         }
+#if FTL_REACTOR_KQUEUE_USER_WAKE
+        struct kevent change;
+        EV_SET(&change, kWakeUserIdent, EVFILT_USER,
+               static_cast<u16>(EV_ADD | EV_ENABLE | EV_CLEAR), 0, 0,
+               WakeUdata());
+        if (::kevent(QueueFd_, &change, 1, nullptr, 0, nullptr) < 0) {
+            const ReactorError error = reactor_detail::MapErrno(ftl::sys::Errno());
+            (void)::close(QueueFd_);
+            QueueFd_ = -1;
+            LastError_ = error;
+            return error;
+        }
+        reactor_detail::StoreU32Release(&WakePending_, 0);
+#else
         const ReactorError wakeError = Wake_.Open();
         if (wakeError != ReactorError::None) {
             (void)::close(QueueFd_);
@@ -1306,6 +1749,8 @@ public:
             LastError_ = error;
             return error;
         }
+#endif
+        FilterClear();
         LastError_ = ReactorError::None;
         Valid_ = true;
         return ReactorError::None;
@@ -1317,11 +1762,15 @@ public:
 
     ReactorError Close() noexcept {
 #if FTL_REACTOR_BSD
+#  if !FTL_REACTOR_KQUEUE_USER_WAKE
         (void)Wake_.Close();
+#  endif
         if (QueueFd_ >= 0) {
             (void)::close(QueueFd_);
             QueueFd_ = -1;
         }
+        FilterClear();
+        reactor_detail::StoreU32Release(&WakePending_, 0);
 #endif
         Valid_ = false;
         LastError_ = ReactorError::None;
@@ -1338,10 +1787,33 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
-        return ApplyFilters(fd, interest, token, false);
+        const usize index = FilterFind(fd);
+        if (index != kFilterCacheSize) {
+            bool present = false;
+            const ReactorError probeError =
+                CheckFiltersPresent(fd, FilterSlots_[index].Mask, &present);
+            if (probeError != ReactorError::None) {
+                return probeError;
+            }
+            if (present) {
+                return ReactorError::AlreadyExists;
+            }
+            FilterErase(fd);
+        }
+        struct kevent changes[4];
+        const int count =
+            BuildDesiredChanges(changes, fd, interest, token, 0u, true);
+        if (count != 0) {
+            const ReactorError error = ApplyChanges(changes, count);
+            if (error != ReactorError::None) {
+                return error;
+            }
+        }
+        (void)FilterStore(fd, static_cast<u32>(interest), token);
+        return ReactorError::None;
 #else
         (void)fd;
         (void)interest;
@@ -1355,12 +1827,39 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
-        DeleteFilter(fd, EVFILT_READ);
-        DeleteFilter(fd, EVFILT_WRITE);
-        return ApplyFilters(fd, interest, token, false);
+        const usize index = FilterFind(fd);
+        if (index == kFilterCacheSize) {
+            return ReactorError::NotFound;
+        }
+        bool present = false;
+        const ReactorError probeError =
+            CheckFiltersPresent(fd, FilterSlots_[index].Mask, &present);
+        if (probeError != ReactorError::None) {
+            return probeError;
+        }
+        if (!present) {
+            FilterErase(fd);
+            return ReactorError::NotFound;
+        }
+        struct kevent changes[4];
+        const FilterSlot& old = FilterSlots_[index];
+        if (old.Mask == static_cast<u32>(interest) &&
+            old.Token == token) {
+            return ReactorError::None;
+        }
+        const int count = BuildDesiredChanges(changes, fd, interest, token,
+                                              old.Mask, true);
+        if (count != 0) {
+            const ReactorError error = ApplyChanges(changes, count);
+            if (error != ReactorError::None) {
+                return error;
+            }
+        }
+        (void)FilterStore(fd, static_cast<u32>(interest), token);
+        return ReactorError::None;
 #else
         (void)fd;
         (void)interest;
@@ -1374,11 +1873,34 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
-        DeleteFilter(fd, EVFILT_READ);
-        DeleteFilter(fd, EVFILT_WRITE);
+        struct kevent changes[2];
+        int count = 0;
+        const usize index = FilterFind(fd);
+        if (index != kFilterCacheSize) {
+            const FilterSlot& old = FilterSlots_[index];
+            if (HasInterest(static_cast<Interest>(old.Mask),
+                            Interest::Readable)) {
+                AppendChange(changes, &count, fd, EVFILT_READ,
+                             static_cast<u16>(EV_DELETE), ReactorToken{});
+            }
+            if (HasInterest(static_cast<Interest>(old.Mask),
+                            Interest::Writable)) {
+                AppendChange(changes, &count, fd, EVFILT_WRITE,
+                             static_cast<u16>(EV_DELETE), ReactorToken{});
+            }
+            FilterErase(fd);
+        } else {
+            AppendChange(changes, &count, fd, EVFILT_READ,
+                         static_cast<u16>(EV_DELETE), ReactorToken{});
+            AppendChange(changes, &count, fd, EVFILT_WRITE,
+                         static_cast<u16>(EV_DELETE), ReactorToken{});
+        }
+        if (count != 0) {
+            (void)ApplyChanges(changes, count);
+        }
         return ReactorError::None;
 #else
         (void)fd;
@@ -1420,10 +1942,19 @@ public:
         ReadyEvents ready(out, 0);
         for (int i = 0; i < result && ready.Count < out.size(); ++i) {
             const struct kevent& event = scratch[i];
+#if FTL_REACTOR_KQUEUE_USER_WAKE
+            if (event.filter == EVFILT_USER) {
+                if (reactor_detail::ExchangeU32AcqRel(&WakePending_, 0) != 0) {
+                    woke = true;
+                }
+                continue;
+            }
+#else
             if (event.udata == WakeUdata()) {
                 woke = true;
                 continue;
             }
+#endif
             EventMask mask = EventMask::None;
             if (event.filter == EVFILT_READ) {
                 mask |= EventMask::Readable;
@@ -1439,16 +1970,19 @@ public:
             if (mask == EventMask::None) {
                 continue;
             }
-            Event converted;
+            Event& converted = out[ready.Count];
             converted.Token = ReactorToken(
                 static_cast<u64>(reinterpret_cast<ftl::UintPtr>(event.udata)));
             converted.Ready = mask;
-            out[ready.Count] = converted;
             ++ready.Count;
         }
+#if !FTL_REACTOR_KQUEUE_USER_WAKE
         if (woke) {
             (void)Wake_.Drain();
         }
+#else
+        (void)woke;
+#endif
         return Result<ReadyEvents>(static_cast<ReadyEvents&&>(ready));
 #else
         (void)out;
@@ -1463,7 +1997,21 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
+#  if FTL_REACTOR_KQUEUE_USER_WAKE
+        reactor_detail::StoreU32Release(&WakePending_, 1);
+        struct kevent change;
+        EV_SET(&change, kWakeUserIdent, EVFILT_USER, 0,
+               static_cast<u32>(NOTE_TRIGGER), 0, nullptr);
+        if (::kevent(QueueFd_, &change, 1, nullptr, 0, nullptr) < 0) {
+            const ReactorError error =
+                reactor_detail::MapErrno(ftl::sys::Errno());
+            (void)reactor_detail::ExchangeU32AcqRel(&WakePending_, 0);
+            return error;
+        }
+        return ReactorError::None;
+#  else
         return Wake_.Wake();
+#  endif
 #else
         return reactor_detail::Inactive(LastError_);
 #endif
@@ -1474,7 +2022,21 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
+#  if FTL_REACTOR_KQUEUE_USER_WAKE
+        (void)reactor_detail::ExchangeU32AcqRel(&WakePending_, 0);
+        struct kevent changes[2];
+        EV_SET(&changes[0], kWakeUserIdent, EVFILT_USER,
+               static_cast<u16>(EV_DELETE), 0, 0, nullptr);
+        EV_SET(&changes[1], kWakeUserIdent, EVFILT_USER,
+               static_cast<u16>(EV_ADD | EV_ENABLE | EV_CLEAR), 0, 0,
+               WakeUdata());
+        if (::kevent(QueueFd_, changes, 2, nullptr, 0, nullptr) < 0) {
+            return reactor_detail::MapErrno(ftl::sys::Errno());
+        }
+        return ReactorError::None;
+#  else
         return Wake_.Drain();
+#  endif
 #else
         return reactor_detail::Inactive(LastError_);
 #endif
@@ -1483,53 +2045,199 @@ public:
 private:
     static constexpr usize kWaitBatch = 512;
 #if FTL_REACTOR_BSD
+    static constexpr usize kFilterCacheSize = 16384;
+    static constexpr ReactorFd kFilterEmpty = -1;
+    static constexpr ReactorFd kFilterTombstone = -2;
+    static constexpr ftl::UintPtr kWakeUserIdent = 1;
+
+    struct FilterSlot {
+        ReactorFd Fd = kFilterEmpty;
+        u32 Mask = 0;
+        ReactorToken Token{};
+    };
+
     static void* WakeUdata() noexcept {
         return reinterpret_cast<void*>(
             static_cast<ftl::UintPtr>(reactor_detail::kWakeToken));
     }
 
-    ReactorError ApplyFilters(ReactorFd fd, Interest interest,
-                              ReactorToken token, bool clear) noexcept {
+    static u32 FilterHash(ReactorFd fd) noexcept {
+        u32 x = static_cast<u32>(fd);
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return x & static_cast<u32>(kFilterCacheSize - 1);
+    }
+
+    usize FilterFind(ReactorFd fd) const noexcept {
+        u32 index = FilterHash(fd);
+        for (usize probe = 0; probe < kFilterCacheSize; ++probe) {
+            const FilterSlot& slot = FilterSlots_[index];
+            if (slot.Fd == kFilterEmpty) {
+                return kFilterCacheSize;
+            }
+            if (slot.Fd == fd) {
+                return static_cast<usize>(index);
+            }
+            index = (index + 1u) &
+                    static_cast<u32>(kFilterCacheSize - 1);
+        }
+        return kFilterCacheSize;
+    }
+
+    bool FilterStore(ReactorFd fd, u32 mask, ReactorToken token) noexcept {
+        u32 index = FilterHash(fd);
+        usize firstTombstone = kFilterCacheSize;
+        for (usize probe = 0; probe < kFilterCacheSize; ++probe) {
+            FilterSlot& slot = FilterSlots_[index];
+            if (slot.Fd == fd) {
+                slot.Mask = mask;
+                slot.Token = token;
+                return true;
+            }
+            if (slot.Fd == kFilterTombstone &&
+                firstTombstone == kFilterCacheSize) {
+                firstTombstone = static_cast<usize>(index);
+            }
+            if (slot.Fd == kFilterEmpty) {
+                const usize target =
+                    firstTombstone != kFilterCacheSize
+                        ? firstTombstone
+                        : static_cast<usize>(index);
+                FilterSlots_[target].Fd = fd;
+                FilterSlots_[target].Mask = mask;
+                FilterSlots_[target].Token = token;
+                return true;
+            }
+            index = (index + 1u) &
+                    static_cast<u32>(kFilterCacheSize - 1);
+        }
+        if (firstTombstone != kFilterCacheSize) {
+            FilterSlots_[firstTombstone].Fd = fd;
+            FilterSlots_[firstTombstone].Mask = mask;
+            FilterSlots_[firstTombstone].Token = token;
+            return true;
+        }
+        return false;
+    }
+
+    void FilterErase(ReactorFd fd) noexcept {
+        const usize index = FilterFind(fd);
+        if (index != kFilterCacheSize) {
+            FilterSlots_[index].Fd = kFilterTombstone;
+            FilterSlots_[index].Mask = 0;
+            FilterSlots_[index].Token = ReactorToken{};
+        }
+    }
+
+    ReactorError CheckFiltersPresent(ReactorFd fd, u32 mask,
+                                     bool* present) noexcept {
+        *present = false;
         struct kevent changes[2];
         int count = 0;
-        u16 flags = EV_ADD | EV_ENABLE;
-        if (clear || HasInterest(interest, Interest::EdgeTriggered)) {
+        if (HasInterest(static_cast<Interest>(mask), Interest::Readable)) {
+            AppendChange(changes, &count, fd, EVFILT_READ,
+                         static_cast<u16>(EV_ENABLE), ReactorToken{});
+        }
+        if (HasInterest(static_cast<Interest>(mask), Interest::Writable)) {
+            AppendChange(changes, &count, fd, EVFILT_WRITE,
+                         static_cast<u16>(EV_ENABLE), ReactorToken{});
+        }
+        if (count == 0) {
+            *present = ::fcntl(fd, F_GETFD) >= 0;
+            return ReactorError::None;
+        }
+        struct timespec zero{};
+        const int result = ::kevent(QueueFd_, changes, count, nullptr, 0,
+                                    &zero);
+        if (result < 0) {
+            const int code = ftl::sys::Errno();
+            if (code == ftl::sys::ENOENT || code == ftl::sys::EBADF) {
+                return ReactorError::None;
+            }
+            return reactor_detail::MapErrno(code);
+        }
+        *present = true;
+        return ReactorError::None;
+    }
+
+    void FilterClear() noexcept {
+        for (usize i = 0; i < kFilterCacheSize; ++i) {
+            FilterSlots_[i] = FilterSlot{};
+        }
+    }
+
+    static void AppendChange(struct kevent* changes, int* count,
+                             ReactorFd fd, i16 filter, u16 flags,
+                             ReactorToken token) noexcept {
+        EV_SET(&changes[*count], static_cast<ftl::UintPtr>(fd), filter, flags,
+               0, 0, reinterpret_cast<void*>(
+                         static_cast<ftl::UintPtr>(token.UserData)));
+        ++(*count);
+    }
+
+    static int BuildDesiredChanges(struct kevent* changes, ReactorFd fd,
+                                   Interest interest, ReactorToken token,
+                                   u32 oldMask, bool hasOld) noexcept {
+        int count = 0;
+        u16 flags = static_cast<u16>(EV_ADD | EV_ENABLE);
+        if (HasInterest(interest, Interest::EdgeTriggered)) {
             flags = static_cast<u16>(flags | EV_CLEAR);
         }
         if (HasInterest(interest, Interest::OneShot)) {
             flags = static_cast<u16>(flags | EV_ONESHOT);
         }
-        void* udata = reinterpret_cast<void*>(
-            static_cast<ftl::UintPtr>(token.UserData));
-        if (HasInterest(interest, Interest::Readable)) {
-            EV_SET(&changes[count], static_cast<ftl::UintPtr>(fd),
-                   EVFILT_READ, flags, 0, 0, udata);
-            ++count;
+        const u32 mask = static_cast<u32>(interest);
+        if ((mask & static_cast<u32>(Interest::Readable)) != 0) {
+            AppendChange(changes, &count, fd, EVFILT_READ, flags, token);
+        } else if (hasOld &&
+                   (oldMask & static_cast<u32>(Interest::Readable)) != 0) {
+            AppendChange(changes, &count, fd, EVFILT_READ,
+                         static_cast<u16>(EV_DELETE), ReactorToken{});
         }
-        if (HasInterest(interest, Interest::Writable)) {
-            EV_SET(&changes[count], static_cast<ftl::UintPtr>(fd),
-                   EVFILT_WRITE, flags, 0, 0, udata);
-            ++count;
+        if ((mask & static_cast<u32>(Interest::Writable)) != 0) {
+            AppendChange(changes, &count, fd, EVFILT_WRITE, flags, token);
+        } else if (hasOld &&
+                   (oldMask & static_cast<u32>(Interest::Writable)) != 0) {
+            AppendChange(changes, &count, fd, EVFILT_WRITE,
+                         static_cast<u16>(EV_DELETE), ReactorToken{});
         }
+        return count;
+    }
+
+    ReactorError ApplyChanges(const struct kevent* changes,
+                              int count) noexcept {
         if (count == 0) {
             return ReactorError::None;
         }
-        if (::kevent(QueueFd_, changes, count, nullptr, 0, nullptr) < 0) {
+        struct kevent errors[4];
+        const int result =
+            ::kevent(QueueFd_, changes, count, errors, count, nullptr);
+        if (result < 0) {
             return reactor_detail::MapErrno(ftl::sys::Errno());
+        }
+        for (int i = 0; i < result && i < count; ++i) {
+            if ((errors[i].flags & EV_ERROR) == 0 || errors[i].data == 0) {
+                continue;
+            }
+            const int code = static_cast<int>(errors[i].data);
+            if (code == ftl::sys::ENOENT) {
+                continue;
+            }
+            return reactor_detail::MapErrno(code);
         }
         return ReactorError::None;
     }
-
-    void DeleteFilter(ReactorFd fd, i16 filter) noexcept {
-        struct kevent change;
-        EV_SET(&change, static_cast<ftl::UintPtr>(fd), filter, EV_DELETE,
-               0, 0, nullptr);
-        (void)::kevent(QueueFd_, &change, 1, nullptr, 0, nullptr);
-    }
 #endif
 
-    [[maybe_unused]] ReactorFd QueueFd_ = -1;
+    [[maybe_unused]] int QueueFd_ = -1;
     [[maybe_unused]] reactor_detail::WakePipe Wake_;
+    [[maybe_unused]] u32 WakePending_ = 0;
+#if FTL_REACTOR_BSD
+    [[maybe_unused]] FilterSlot FilterSlots_[kFilterCacheSize];
+#endif
     bool Valid_ = false;
     ReactorError LastError_ = ReactorError::None;
 };
@@ -1621,6 +2329,9 @@ inline constexpr u64 kIoringOffCqRing = 0x8000000ull;
 inline constexpr u64 kIoringOffSqes = 0x10000000ull;
 inline constexpr u32 kIoringEnterGetevents = 1u << 0;
 inline constexpr u32 kIoringEnterExtArg = 1u << 3;
+inline constexpr u32 kIoringSetupCoopTaskrun = 1u << 8;
+inline constexpr u32 kIoringSetupSingleIssuer = 1u << 12;
+inline constexpr u32 kIoringSetupDeferTaskrun = 1u << 13;
 inline constexpr u32 kIoringFeatureSingleMmap = 1u << 0;
 inline constexpr u32 kIoringFeatureExtArg = 1u << 8;
 inline constexpr long kSysIoUringSetup = 425;
@@ -1671,6 +2382,20 @@ inline long IoUringEnterCall(long fd, u32 toSubmit, u32 minComplete,
 }
 #endif
 
+inline long IoUringSetupWithFlags(u32 entries, void* params,
+                                  u32 flags) noexcept {
+    IoUringParamsAbi* parsed = static_cast<IoUringParamsAbi*>(params);
+    *parsed = IoUringParamsAbi{};
+    parsed->Flags = flags;
+#if FTL_REACTOR_TEST_HOOKS
+    return IoUringSetupCall(entries, params);
+#else
+    return ftl::sys::RawSyscall(
+        kSysIoUringSetup, static_cast<long>(entries),
+        static_cast<long>(reinterpret_cast<ftl::IntPtr>(params)));
+#endif
+}
+
 } // namespace reactor_detail
 
 template <usize Capacity = 1024>
@@ -1697,14 +2422,27 @@ public:
         FallbackReason_ = ReactorError::None;
 #if FTL_REACTOR_RAW_LINUX
         reactor_detail::IoUringParamsAbi params{};
-#if FTL_REACTOR_TEST_HOOKS
-        const long fd = reactor_detail::IoUringSetupCall(
-            kRingEntries, static_cast<void*>(&params));
-#else
-        const long fd = ftl::sys::RawSyscall(
-            reactor_detail::kSysIoUringSetup, kRingEntries,
-            static_cast<long>(reinterpret_cast<ftl::IntPtr>(&params)));
-#endif
+        long fd = reactor_detail::IoUringSetupWithFlags(
+            kRingEntries, static_cast<void*>(&params),
+            reactor_detail::kIoringSetupSingleIssuer |
+                reactor_detail::kIoringSetupDeferTaskrun);
+        if (reactor_detail::RawIsError(fd) &&
+            reactor_detail::RawError(fd) == ReactorError::InvalidArgument) {
+            fd = reactor_detail::IoUringSetupWithFlags(
+                kRingEntries, static_cast<void*>(&params),
+                reactor_detail::kIoringSetupSingleIssuer);
+        }
+        if (reactor_detail::RawIsError(fd) &&
+            reactor_detail::RawError(fd) == ReactorError::InvalidArgument) {
+            fd = reactor_detail::IoUringSetupWithFlags(
+                kRingEntries, static_cast<void*>(&params),
+                reactor_detail::kIoringSetupCoopTaskrun);
+        }
+        if (reactor_detail::RawIsError(fd) &&
+            reactor_detail::RawError(fd) == ReactorError::InvalidArgument) {
+            fd = reactor_detail::IoUringSetupWithFlags(
+                kRingEntries, static_cast<void*>(&params), 0);
+        }
         if (reactor_detail::RawIsError(fd)) {
             return InitFallback(reactor_detail::RawError(fd));
         }
@@ -1792,6 +2530,7 @@ public:
         InitializeTables();
         NextGeneration_ = 1;
         DirectCount_ = 0;
+        WakeRearmPending_ = false;
         Valid_ = true;
         return ReactorError::None;
 #else
@@ -1830,7 +2569,9 @@ public:
     bool UsingFallback() const noexcept { return UsingFallback_; }
     ReactorError FallbackReason() const noexcept { return FallbackReason_; }
     ReactorFd NativeHandle() const noexcept {
-        return UsingFallback_ ? -1 : RingFd_;
+        return UsingFallback_
+                   ? reactor_detail::kInvalidReactorFd
+                   : static_cast<ReactorFd>(RingFd_);
     }
     const char* ActiveBackendName() const noexcept {
         return UsingFallback_ ? Fallback_.ActiveBackendName() : Name();
@@ -1844,7 +2585,7 @@ public:
         if (!Valid_) {
             return reactor_detail::Inactive(LastError_);
         }
-        if (fd < 0) {
+        if (reactor_detail::IsInvalidReactorFd(fd)) {
             return ReactorError::InvalidArgument;
         }
         if (FindSlot(fd) != Capacity) {
@@ -1895,6 +2636,10 @@ public:
             return ReactorError::NotFound;
         }
         PollEntry& entry = Entries_[slot];
+        if ((entry.Armed || entry.NeedsRearm) &&
+            entry.Mask == interest && entry.Token == token) {
+            return ReactorError::None;
+        }
         if (entry.Armed) {
             const ReactorError removeError =
                 QueuePollRemove(MakeUserData(slot, entry.Generation));
@@ -1966,11 +2711,7 @@ public:
                       static_cast<u64>(timeoutMs) * static_cast<u64>(1000000)
                 : 0;
         for (;;) {
-            ReactorError error = FlushSq();
-            if (error != ReactorError::None) {
-                return reactor_detail::MakeWaitError(error);
-            }
-            error = RearmPendingPolls();
+            ReactorError error = RearmPendingPolls();
             if (error != ReactorError::None) {
                 return reactor_detail::MakeWaitError(error);
             }
@@ -1981,7 +2722,28 @@ public:
                 return reactor_detail::MakeWaitError(error);
             }
             if (ready.Count > 0 || woke) {
+                (void)RetryWakeRearm();
+                (void)FlushPendingSq();
                 return Result<ReadyEvents>(static_cast<ReadyEvents&&>(ready));
+            }
+            error = RetryWakeRearm();
+            if (error != ReactorError::None) {
+                if (error == ReactorError::Busy ||
+                    error == ReactorError::WouldBlock ||
+                    error == ReactorError::Interrupted) {
+                    const ReactorError flushError = FlushPendingSq();
+                    if (flushError != ReactorError::None) {
+                        return reactor_detail::MakeWaitError(flushError);
+                    }
+                    error = RetryWakeRearm();
+                }
+                if (error != ReactorError::None) {
+                    return reactor_detail::MakeWaitError(error);
+                }
+            }
+            error = FlushPendingSq();
+            if (error != ReactorError::None) {
+                return reactor_detail::MakeWaitError(error);
             }
             if (timeoutMs == 0) {
                 return reactor_detail::MakeReady(out, 0);
@@ -2171,24 +2933,24 @@ public:
             return Result<Completion>(
                 reactor_detail::Inactive(LastError_));
         }
-        if (DirectCount_ > 0) {
-            Completion completion = DirectQueue_[0];
-            for (usize i = 1; i < DirectCount_; ++i) {
-                DirectQueue_[i - 1] = DirectQueue_[i];
-            }
-            --DirectCount_;
-            return Result<Completion>(static_cast<Completion&&>(completion));
-        }
         const u64 deadlineNs =
             timeoutMs > 0
                 ? static_cast<u64>(ftl::sys::MonotonicNs()) +
                       static_cast<u64>(timeoutMs) * static_cast<u64>(1000000)
                 : 0;
         for (;;) {
-            ReactorError error = FlushSq();
-            if (error != ReactorError::None) {
-                return Result<Completion>(error);
+            if (DirectCount_ > 0) {
+                Completion completion = DirectQueue_[0];
+                for (usize i = 1; i < DirectCount_; ++i) {
+                    DirectQueue_[i - 1] = DirectQueue_[i];
+                }
+                --DirectCount_;
+                (void)RetryWakeRearm();
+                (void)FlushPendingSq();
+                return Result<Completion>(
+                    static_cast<Completion&&>(completion));
             }
+            bool woke = false;
             for (;;) {
                 const u32 tail =
                     reactor_detail::LoadU32Acquire(CqTailPtr_);
@@ -2202,10 +2964,8 @@ public:
                 if ((cqe.UserData & kInternalTag) != 0) {
                     if (cqe.UserData == kWakeUserData) {
                         (void)DrainWakeFd();
-                        if (QueuePollAdd(WakeFd_, 0x0001u, kWakeUserData) ==
-                            ReactorError::None) {
-                            (void)FlushSq();
-                        }
+                        WakeRearmPending_ = true;
+                        woke = true;
                     }
                     continue;
                 }
@@ -2213,11 +2973,37 @@ public:
                 completion.UserData = cqe.UserData;
                 completion.Result = cqe.Result;
                 completion.Flags = cqe.Flags;
+                (void)RetryWakeRearm();
+                (void)FlushPendingSq();
                 return Result<Completion>(
                     static_cast<Completion&&>(completion));
             }
             if (DirectCount_ > 0) {
                 continue;
+            }
+            if (woke) {
+                (void)RetryWakeRearm();
+                (void)FlushPendingSq();
+                return Result<Completion>(ReactorError::Interrupted);
+            }
+            ReactorError error = RetryWakeRearm();
+            if (error != ReactorError::None) {
+                if (error == ReactorError::Busy ||
+                    error == ReactorError::WouldBlock ||
+                    error == ReactorError::Interrupted) {
+                    const ReactorError flushError = FlushPendingSq();
+                    if (flushError != ReactorError::None) {
+                        return Result<Completion>(flushError);
+                    }
+                    error = RetryWakeRearm();
+                }
+                if (error != ReactorError::None) {
+                    return Result<Completion>(error);
+                }
+            }
+            error = FlushPendingSq();
+            if (error != ReactorError::None) {
+                return Result<Completion>(error);
             }
             if (timeoutMs == 0) {
                 return Result<Completion>(ReactorError::TimedOut);
@@ -2245,7 +3031,9 @@ public:
     }
 
 private:
-    static constexpr u32 kRingEntries = 1024;
+    static constexpr u32 kRingEntries =
+        Capacity <= 1024 ? static_cast<u32>(1024) :
+        (Capacity <= 4096 ? static_cast<u32>(4096) : static_cast<u32>(8192));
     static constexpr usize NextPow2(usize value) noexcept {
         usize power = 1;
         while (power < value) {
@@ -2258,7 +3046,7 @@ private:
     static_assert((kHashSize & (kHashSize - 1)) == 0,
                   "io_uring hash table size must be a power of two");
     struct PollEntry {
-        ReactorFd Fd = -1;
+        ReactorFd Fd = reactor_detail::kInvalidReactorFd;
         Interest Mask = Interest::None;
         ReactorToken Token{};
         u32 Generation = 0;
@@ -2430,6 +3218,7 @@ private:
         SqTailLocal_ = 0;
         SqUnsubmitted_ = 0;
         CqHeadLocal_ = 0;
+        WakeRearmPending_ = false;
         RingFd_ = -1;
         WakeFd_ = -1;
     }
@@ -2460,6 +3249,34 @@ private:
         return ReactorError::None;
     }
 
+    void SyncSqUnsubmitted() noexcept {
+        if (SqHeadPtr_ == nullptr) {
+            SqUnsubmitted_ = 0;
+            return;
+        }
+        const u32 head = reactor_detail::LoadU32Acquire(SqHeadPtr_);
+        SqUnsubmitted_ = SqTailLocal_ - head;
+    }
+
+    ReactorError RetryWakeRearm() noexcept {
+        if (!WakeRearmPending_) {
+            return ReactorError::None;
+        }
+        const ReactorError error =
+            QueuePollAdd(WakeFd_, 0x0001u, kWakeUserData);
+        if (error == ReactorError::None) {
+            WakeRearmPending_ = false;
+        }
+        return error;
+    }
+
+    ReactorError FlushPendingSq() noexcept {
+        if (SqUnsubmitted_ == 0) {
+            return ReactorError::None;
+        }
+        return FlushSq();
+    }
+
     ReactorError FlushSq() noexcept {
         if (!Valid_ && RingFd_ < 0) {
             return reactor_detail::Inactive(LastError_);
@@ -2474,17 +3291,13 @@ private:
                 reactor_detail::kSysIoUringEnter, static_cast<long>(RingFd_),
                 static_cast<long>(toSubmit), 0, 0, 0, 0);
 #endif
+            SyncSqUnsubmitted();
             if (reactor_detail::RawIsError(result)) {
                 return reactor_detail::RawError(result);
             }
-            const u32 submitted =
-                result > static_cast<long>(toSubmit)
-                    ? toSubmit
-                    : static_cast<u32>(result);
-            if (submitted == 0) {
+            if (result <= 0) {
                 break;
             }
-            SqUnsubmitted_ -= submitted;
         }
         return ReactorError::None;
     }
@@ -2548,7 +3361,6 @@ private:
 
     ReactorError ProcessCompletions(Span<Event> out, ReadyEvents* ready,
                                     bool* woke) noexcept {
-        bool rearmed = false;
         for (;;) {
             if (ready->Count >= out.size() || RearmCount_ >= Capacity) {
                 break;
@@ -2565,12 +3377,7 @@ private:
                 if (cqe.UserData == kWakeUserData) {
                     (void)DrainWakeFd();
                     *woke = true;
-                    const ReactorError wakeError =
-                        QueuePollAdd(WakeFd_, 0x0001u, kWakeUserData);
-                    if (wakeError != ReactorError::None) {
-                        return wakeError;
-                    }
-                    rearmed = true;
+                    WakeRearmPending_ = true;
                     continue;
                 }
                 const usize slot =
@@ -2581,8 +3388,8 @@ private:
                     continue;
                 }
                 PollEntry& entry = Entries_[slot];
-                if (entry.Fd < 0 || !entry.Armed ||
-                    entry.Generation != generation) {
+                if (reactor_detail::IsInvalidReactorFd(entry.Fd) ||
+                    !entry.Armed || entry.Generation != generation) {
                     continue;
                 }
                 entry.Armed = false;
@@ -2617,23 +3424,10 @@ private:
                 ++DirectCount_;
             }
         }
-        if (rearmed) {
-            const ReactorError flushError = FlushSq();
-            if (flushError != ReactorError::None) {
-                return flushError;
-            }
-        }
         return ReactorError::None;
     }
 
     ReactorError WaitRingOnce(i32 timeoutMs) noexcept {
-        ReactorError error = FlushSq();
-        if (error != ReactorError::None) {
-            return error;
-        }
-        if (SqUnsubmitted_ != 0) {
-            return ReactorError::Busy;
-        }
         if (ExtArg_) {
             u32 flags = reactor_detail::kIoringEnterGetevents;
             ftl::sys::Timespec timeout{};
@@ -2651,26 +3445,38 @@ private:
                     reinterpret_cast<ftl::IntPtr>(&argument));
                 argumentSize = static_cast<long>(sizeof(argument));
             }
-            for (;;) {
+            const u32 toSubmit = SqUnsubmitted_;
 #if FTL_REACTOR_TEST_HOOKS
-                const long result = reactor_detail::IoUringEnterCall(
-                    static_cast<long>(RingFd_), 0, 1, flags, argumentPtr,
-                    argumentSize);
+            const long result = reactor_detail::IoUringEnterCall(
+                static_cast<long>(RingFd_), toSubmit, 1, flags, argumentPtr,
+                argumentSize);
 #else
-                const long result = ftl::sys::RawSyscall(
-                    reactor_detail::kSysIoUringEnter,
-                    static_cast<long>(RingFd_), 0, 1, static_cast<long>(flags),
-                    argumentPtr, argumentSize);
+            const long result = ftl::sys::RawSyscall(
+                reactor_detail::kSysIoUringEnter,
+                static_cast<long>(RingFd_), static_cast<long>(toSubmit), 1,
+                static_cast<long>(flags), argumentPtr, argumentSize);
 #endif
-                if (!reactor_detail::RawIsError(result)) {
-                    return ReactorError::None;
-                }
-                const ReactorError mapped = reactor_detail::RawError(result);
-                if (mapped == ReactorError::Interrupted) {
-                    return mapped;
-                }
-                return mapped;
+            SyncSqUnsubmitted();
+            if (reactor_detail::RawIsError(result)) {
+                return reactor_detail::RawError(result);
             }
+            if (SqUnsubmitted_ != 0) {
+                const ReactorError flushError = FlushSq();
+                if (flushError != ReactorError::None) {
+                    return flushError;
+                }
+                if (SqUnsubmitted_ != 0) {
+                    return ReactorError::Busy;
+                }
+            }
+            return ReactorError::None;
+        }
+        ReactorError error = FlushSq();
+        if (error != ReactorError::None) {
+            return error;
+        }
+        if (SqUnsubmitted_ != 0) {
+            return ReactorError::Busy;
         }
         pollfd native{};
         native.fd = RingFd_;
@@ -2716,6 +3522,12 @@ private:
         return ReactorError::NotSupported;
     }
     ReactorError FlushSq() noexcept { return ReactorError::NotSupported; }
+    ReactorError RetryWakeRearm() noexcept {
+        return ReactorError::NotSupported;
+    }
+    ReactorError FlushPendingSq() noexcept {
+        return ReactorError::NotSupported;
+    }
     ReactorError QueuePollAdd(ReactorFd fd, u32 mask, u64 userData) noexcept {
         (void)fd;
         (void)mask;
@@ -2741,7 +3553,6 @@ private:
 #endif
 
     ReactorError RearmPendingPolls() noexcept {
-        bool queued = false;
         while (RearmCount_ != 0) {
             const u32 slot = RearmQueue_[RearmHead_];
             if (static_cast<usize>(slot) >= Capacity) {
@@ -2750,7 +3561,8 @@ private:
                 continue;
             }
             PollEntry& entry = Entries_[slot];
-            if (entry.Fd < 0 || entry.Armed || !entry.NeedsRearm) {
+            if (reactor_detail::IsInvalidReactorFd(entry.Fd) ||
+                entry.Armed || !entry.NeedsRearm) {
                 RearmHead_ = (RearmHead_ + 1u) % static_cast<u32>(Capacity);
                 --RearmCount_;
                 continue;
@@ -2768,10 +3580,6 @@ private:
             --RearmCount_;
             entry.NeedsRearm = false;
             entry.Armed = true;
-            queued = true;
-        }
-        if (queued) {
-            return FlushSq();
         }
         return ReactorError::None;
     }
@@ -2805,6 +3613,7 @@ private:
     Completion DirectQueue_[kDirectCapacity];
     usize DirectCount_ = 0;
     u32 NextGeneration_ = 1;
+    bool WakeRearmPending_ = false;
 #if FTL_REACTOR_RAW_LINUX
     int RingFd_ = -1;
     int WakeFd_ = -1;
@@ -2925,6 +3734,8 @@ const char* NativeReactorBackendName() noexcept;
 using NativeBackend = EpollBackend;
 #elif FTL_REACTOR_BSD
 using NativeBackend = KqueueBackend;
+#elif defined(_WIN32)
+using NativeBackend = SelectBackend<1024>;
 #else
 using NativeBackend = PollBackend<1024>;
 #endif

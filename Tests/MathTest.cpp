@@ -660,6 +660,33 @@ void TestNoise() {
         noise::Fbm2DBatch(xs, ys, outFbm, 0u, 4);
     }
 
+    // Bit-exact batch vs scalar on edge coordinates (FMA contraction guard).
+    {
+        const int count = 16;
+        float ex[count];
+        float ey[count];
+        float outP[count];
+        float outF[count];
+        const float xsEdge[count] = {
+            0.5f, 0.37f, -0.5f, 16.25f, 1048576.0f, -999999.5f, -12345.678f, 3.0f,
+            1048577.5f, -1.0e30f, 0.0f, -0.0f, 0.125f, -7.25f, 512.75f, 2048.5f};
+        const float ysEdge[count] = {
+            -12345.678f, 0.81f, -1.5f, -32.75f, -1048576.0f, 999999.25f, 0.5f, -4.0f,
+            -999999.25f, 1.0e30f, 0.0f, 0.0f, 3.5f, 9.125f, -256.5f, -1024.25f};
+        for (int i = 0; i < count; ++i) {
+            ex[i] = xsEdge[i];
+            ey[i] = ysEdge[i];
+        }
+        noise::Perlin2DBatch(ex, ey, outP, static_cast<Size>(count), 3u);
+        noise::Fbm2DBatch(ex, ey, outF, static_cast<Size>(count), 4, 2.0f, 0.5f, 3u);
+        for (int i = 0; i < count; ++i) {
+            const float refP = noise::Perlin2D(ex[i], ey[i], 3u);
+            const float refF = noise::Fbm2D(ex[i], ey[i], 4, 2.0f, 0.5f, 3u);
+            CHECK(std::memcmp(&outP[i], &refP, sizeof(float)) == 0);
+            CHECK(std::memcmp(&outF[i], &refF, sizeof(float)) == 0);
+        }
+    }
+
     // Curl noise is divergence-free to finite-difference accuracy.
     const float eps = 1e-3f;
     double maxDiv2 = 0.0;
@@ -2006,6 +2033,68 @@ void TestRender() {
     }
 }
 
+void TestSimdDotBlocks() {
+    constexpr Size kMaxBlocks = 5;
+    core::Vec3Batch a[kMaxBlocks];
+    core::Vec3Batch b[kMaxBlocks];
+    for (Size bi = 0; bi < kMaxBlocks; ++bi) {
+        for (int lane = 0; lane < 8; ++lane) {
+            const float t = static_cast<float>(bi * 8u + static_cast<Size>(lane));
+            a[bi].Set(static_cast<Size>(lane),
+                      Vec3{t * 0.31f - 3.0f, t * 0.17f + 1.5f, t * -0.23f + 0.75f});
+            b[bi].Set(static_cast<Size>(lane),
+                      Vec3{t * -0.19f + 2.0f, t * 0.29f - 1.25f, t * 0.11f + 0.5f});
+        }
+    }
+    const Size counts[3] = {0u, 1u, 3u};
+    constexpr float kSentinel = 77.5f;
+    for (Size ci = 0; ci < 3; ++ci) {
+        const Size count = counts[ci];
+        float scalarOut[kMaxBlocks * 8u];
+        float runtimeOut[kMaxBlocks * 8u];
+        float avxOut[kMaxBlocks * 8u];
+        for (Size i = 0; i < kMaxBlocks * 8u; ++i) {
+            scalarOut[i] = kSentinel;
+            runtimeOut[i] = kSentinel;
+            avxOut[i] = kSentinel;
+        }
+        scalar::DotBlocks(a, b, scalarOut, count);
+        Simd::DotBlocks(a, b, runtimeOut, count);
+        const bool hasAvx = Simd::HasAvx2();
+        if (hasAvx) {
+            avx2::DotBlocks(a, b, avxOut, count);
+        }
+        if (count == 0u) {
+            for (Size i = 0; i < kMaxBlocks * 8u; ++i) {
+                CHECK(scalarOut[i] == kSentinel);
+                CHECK(runtimeOut[i] == kSentinel);
+                CHECK(avxOut[i] == kSentinel);
+            }
+            continue;
+        }
+        for (Size bi = 0; bi < count; ++bi) {
+            for (int lane = 0; lane < 8; ++lane) {
+                const Vec3 av = a[bi].Get(static_cast<Size>(lane));
+                const Vec3 bv = b[bi].Get(static_cast<Size>(lane));
+                const float expected = Dot(av, bv);
+                const Size index = bi * 8u + static_cast<Size>(lane);
+                CHECK(NearF(scalarOut[index], expected, 1e-3f));
+                CHECK(NearF(runtimeOut[index], scalarOut[index], 1e-3f));
+                if (hasAvx) {
+                    CHECK(NearF(avxOut[index], scalarOut[index], 1e-3f));
+                }
+            }
+        }
+        for (Size i = count * 8u; i < kMaxBlocks * 8u; ++i) {
+            CHECK(scalarOut[i] == kSentinel);
+            CHECK(runtimeOut[i] == kSentinel);
+            if (hasAvx) {
+                CHECK(avxOut[i] == kSentinel);
+            }
+        }
+    }
+}
+
 } // namespace math_extra
 
 int main() {
@@ -2019,6 +2108,7 @@ int main() {
     TestBatchGeometry();
     math_extra::TestRng();
     math_extra::TestInterp();
+    math_extra::TestSimdDotBlocks();
     math_extra::TestNoise();
     math_extra::TestPhys();
     math_extra::TestRender();

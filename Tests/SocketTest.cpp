@@ -297,7 +297,13 @@ void EchoWorker(TcpListener* listener, int clientCount,
 void TestTcpEchoMultipleClients() {
     TcpListener listener;
     CHECK(listener.OpenIpv4().Ok());
+#if defined(_WIN32)
+    CHECK(listener.SetReuseAddress(true).Error == SocketError::NotSupported);
+    CHECK(listener.SetReuseAddress(false).Ok());
+    CHECK(listener.SetExclusiveAddressUse(true).Ok());
+#else
     CHECK(listener.SetReuseAddress(true).Ok());
+#endif
     CHECK(listener.Bind(Address::LoopbackIpv4(0)).Ok());
     CHECK(listener.Listen(16).Ok());
 
@@ -484,7 +490,28 @@ void TestSendTimeout() {
     // The server does not read: the finite timeout must fire even when the
     // socket was blocking before the call.
     const auto start = std::chrono::steady_clock::now();
-    const SocketResult sent = client.SendAll(data, kSize, 50);
+    SocketResult sent;
+#if defined(_WIN32)
+    // Wine may accept a single multi-megabyte non-blocking send into its
+    // loopback buffer; drive the finite-timeout path in bounded chunks.
+    constexpr usize kSendChunk = 256u * 1024u;
+    usize sentTotal = 0;
+    while (sentTotal < kSize) {
+        const usize remaining = kSize - sentTotal;
+        const usize chunk = remaining > kSendChunk ? kSendChunk : remaining;
+        sent = client.SendAll(data + sentTotal, chunk, 50);
+        if (!sent.Ok()) {
+            break;
+        }
+        sentTotal += sent.Bytes;
+        if (sentTotal >= kSize) {
+            sent = SocketResult::SuccessBytes(sentTotal);
+            break;
+        }
+    }
+#else
+    sent = client.SendAll(data, kSize, 50);
+#endif
     const i32 elapsed = ElapsedMs(start);
     CHECK(sent.Error == SocketError::Timeout);
     CHECK(sent.Bytes < kSize);
@@ -549,7 +576,13 @@ void TestUdpLoopback() {
     UdpSocket receiver;
     UdpSocket sender;
     CHECK(receiver.OpenIpv4().Ok());
+#if defined(_WIN32)
+    CHECK(receiver.SetReuseAddress(true).Error == SocketError::NotSupported);
+    CHECK(receiver.SetReuseAddress(false).Ok());
+    CHECK(receiver.SetExclusiveAddressUse(true).Ok());
+#else
     CHECK(receiver.SetReuseAddress(true).Ok());
+#endif
     CHECK(receiver.Bind(Address::LoopbackIpv4(0)).Ok());
     Address receiverAddress;
     CHECK(receiver.LocalAddress(&receiverAddress).Ok());
@@ -625,6 +658,59 @@ void TestUdpLoopback() {
     CHECK(sender.Close().Ok());
     CHECK(receiver.Close().Ok());
     CHECK(sender.Close().Ok());
+}
+
+void TestReuseAddressDoesNotAllowHijack() {
+    TcpListener listener;
+    CHECK(listener.OpenIpv4().Ok());
+#if defined(_WIN32)
+    CHECK(listener.SetExclusiveAddressUse(true).Ok());
+    CHECK(listener.SetReuseAddress(false).Ok());
+    int exclusiveOption = 0;
+    SocketLength optionLength =
+        static_cast<SocketLength>(sizeof(exclusiveOption));
+    CHECK(::getsockopt(listener.Native(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<char*>(&exclusiveOption),
+                       &optionLength) == 0);
+    CHECK(exclusiveOption != 0);
+#endif
+    CHECK(listener.Bind(Address::LoopbackIpv4(0), true).Ok());
+    CHECK(listener.Listen(8).Ok());
+    Address bound;
+    CHECK(listener.LocalAddress(&bound).Ok());
+    CHECK(bound.Port() != 0);
+
+    TcpListener duplicate;
+    CHECK(duplicate.OpenIpv4().Ok());
+    const SocketResult duplicateBind =
+        duplicate.Bind(Address::LoopbackIpv4(bound.Port()), true);
+    CHECK(!duplicateBind.Ok());
+    CHECK(duplicateBind.Error == SocketError::AddressInUse ||
+          duplicateBind.Error == SocketError::PermissionDenied);
+    CHECK(duplicate.Close().Ok());
+    CHECK(listener.Close().Ok());
+
+#if defined(_WIN32)
+    UdpSocket udp;
+    CHECK(udp.OpenIpv4().Ok());
+    CHECK(udp.SetReuseAddress(true).Error == SocketError::NotSupported);
+    CHECK(udp.Bind(Address::LoopbackIpv4(0), true).Error ==
+          SocketError::NotSupported);
+    CHECK(udp.Bind(Address::LoopbackIpv4(0), false).Ok());
+    Address udpBound;
+    CHECK(udp.LocalAddress(&udpBound).Ok());
+    UdpSocket udpDuplicate;
+    CHECK(udpDuplicate.OpenIpv4().Ok());
+    CHECK(udpDuplicate.Bind(Address::LoopbackIpv4(udpBound.Port()), true)
+              .Error == SocketError::NotSupported);
+    const SocketResult udpBind =
+        udpDuplicate.Bind(Address::LoopbackIpv4(udpBound.Port()), false);
+    CHECK(!udpBind.Ok());
+    CHECK(udpBind.Error == SocketError::AddressInUse ||
+          udpBind.Error == SocketError::PermissionDenied);
+    CHECK(udpDuplicate.Close().Ok());
+    CHECK(udp.Close().Ok());
+#endif
 }
 
 void TestPollReadiness() {
@@ -708,6 +794,8 @@ void TestMoveAndValidation() {
     CHECK(raw.SetNonBlocking(true).Error == SocketError::NotConnected);
     CHECK(raw.SetNoDelay(true).Error == SocketError::NotConnected);
     CHECK(raw.SetReuseAddress(true).Error == SocketError::NotConnected);
+    CHECK(raw.SetExclusiveAddressUse(true).Error ==
+          SocketError::NotConnected);
     CHECK(raw.SetBroadcast(true).Error == SocketError::NotConnected);
     CHECK(raw.Open(AddressFamily::Unspecified, SOCK_STREAM).Error ==
           SocketError::InvalidArgument);
@@ -884,6 +972,7 @@ int main() {
     TestAddress();
     TestBackendNames();
     TestTcpEchoMultipleClients();
+    TestReuseAddressDoesNotAllowHijack();
     TestLargePartialIo();
     TestSendTimeout();
     TestAcceptTimeout();

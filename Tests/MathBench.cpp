@@ -340,7 +340,49 @@ BatchData MakeBatchData() {
     return data;
 }
 
+bool VerifyDotBlocks(const BatchData& data, bool hasAvx2) {
+    const Size blockCounts[] = {0u, 1u, 3u, 7u};
+    constexpr Size kMaxOut = 7u * 8u;
+    constexpr float kSentinel = 123.25f;
+    float scalarOut[kMaxOut];
+    float runtimeOut[kMaxOut];
+    float avxOut[kMaxOut];
+    for (Size count : blockCounts) {
+        for (Size i = 0; i < kMaxOut; ++i) {
+            scalarOut[i] = kSentinel;
+            runtimeOut[i] = kSentinel;
+            avxOut[i] = kSentinel;
+        }
+        scalar::DotBlocks(data.a.data(), data.b.data(), scalarOut, count);
+        Simd::DotBlocks(data.a.data(), data.b.data(), runtimeOut, count);
+        if (hasAvx2) {
+            avx2::DotBlocks(data.a.data(), data.b.data(), avxOut, count);
+        }
+        if (count == 0u) {
+            for (Size i = 0; i < kMaxOut; ++i) {
+                if (scalarOut[i] != kSentinel || runtimeOut[i] != kSentinel ||
+                    avxOut[i] != kSentinel) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        for (Size i = 0; i < count * 8u; ++i) {
+            if (!NearF(scalarOut[i], runtimeOut[i], 1e-3f)) {
+                return false;
+            }
+            if (hasAvx2 && !NearF(scalarOut[i], avxOut[i], 1e-3f)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool VerifyBatches(BatchData& data, bool hasAvx2) {
+    if (!VerifyDotBlocks(data, hasAvx2)) {
+        return false;
+    }
     if (!hasAvx2) {
         return true;
     }
@@ -530,32 +572,79 @@ int main() {
     {
         const int reps = 128;
         const double elems = static_cast<double>(kBlocks) * 8.0 * static_cast<double>(reps);
+        std::vector<float> dotOut(static_cast<Size>(kBlocks) * 8u);
+        const Size dotOutCount = static_cast<Size>(kBlocks) * 8u;
         auto scalarDot = [&]() {
-            float acc = 0.0f;
-            float out[8];
             for (int rep = 0; rep < reps; ++rep) {
-                for (int i = 0; i < kBlocks; ++i) {
-                    scalar::Dot8(batch.a[static_cast<Size>(i)],
-                                 batch.b[static_cast<Size>(i)], out);
-                    acc += out[0];
-                }
+                scalar::DotBlocks(batch.a.data(), batch.b.data(),
+                                  dotOut.data(), static_cast<Size>(kBlocks));
                 Barrier();
+            }
+            float acc = 0.0f;
+            for (Size i = 0; i < dotOutCount; ++i) {
+                acc += dotOut[i];
             }
             return acc;
         };
         auto avxDot = [&]() {
-            float acc = 0.0f;
-            float out[8];
             for (int rep = 0; rep < reps; ++rep) {
-                for (int i = 0; i < kBlocks; ++i) {
-                    avx2::Dot8(batch.a[static_cast<Size>(i)],
-                               batch.b[static_cast<Size>(i)], out);
-                    acc += out[0];
-                }
+                avx2::DotBlocks(batch.a.data(), batch.b.data(),
+                                dotOut.data(), static_cast<Size>(kBlocks));
                 Barrier();
+            }
+            float acc = 0.0f;
+            for (Size i = 0; i < dotOutCount; ++i) {
+                acc += dotOut[i];
             }
             return acc;
         };
+        std::vector<float> refDot(dotOutCount);
+        double refSumAbs = 0.0;
+        float refSum = 0.0f;
+        for (int i = 0; i < kBlocks; ++i) {
+            scalar::Dot8(batch.a[static_cast<Size>(i)],
+                         batch.b[static_cast<Size>(i)],
+                         refDot.data() + static_cast<Size>(i) * 8u);
+        }
+        for (Size i = 0; i < dotOutCount; ++i) {
+            refSum += refDot[i];
+            refSumAbs += static_cast<double>(Abs(refDot[i]));
+        }
+        const float refTol =
+            1e-3f * (1.0f + static_cast<float>(refSumAbs));
+        scalar::DotBlocks(batch.a.data(), batch.b.data(), dotOut.data(),
+                          static_cast<Size>(kBlocks));
+        for (Size i = 0; i < dotOutCount; ++i) {
+            if (!NearF(dotOut[i], refDot[i], 1e-3f)) {
+                std::fprintf(stderr, "bench self-check failed: DotBlocks scalar mismatch\n");
+                return 1;
+            }
+        }
+        Simd::DotBlocks(batch.a.data(), batch.b.data(), dotOut.data(),
+                        static_cast<Size>(kBlocks));
+        for (Size i = 0; i < dotOutCount; ++i) {
+            if (!NearF(dotOut[i], refDot[i], 1e-3f)) {
+                std::fprintf(stderr, "bench self-check failed: DotBlocks runtime mismatch\n");
+                return 1;
+            }
+        }
+        if (hasAvx2) {
+            avx2::DotBlocks(batch.a.data(), batch.b.data(), dotOut.data(),
+                            static_cast<Size>(kBlocks));
+            for (Size i = 0; i < dotOutCount; ++i) {
+                if (!NearF(dotOut[i], refDot[i], 1e-3f)) {
+                    std::fprintf(stderr, "bench self-check failed: DotBlocks AVX2 mismatch\n");
+                    return 1;
+                }
+            }
+        }
+        const float scalarResult = scalarDot();
+        const float avxResult = hasAvx2 ? avxDot() : scalarResult;
+        if (!NearF(scalarResult, refSum, refTol) ||
+            !NearF(avxResult, refSum, refTol)) {
+            std::fprintf(stderr, "bench self-check failed: dot benchmark sum mismatch\n");
+            return 1;
+        }
         Measurement s = Measure(scalarDot, elems);
         Measurement o;
         if (hasAvx2) {

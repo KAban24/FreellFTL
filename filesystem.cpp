@@ -372,10 +372,10 @@ Error FromErrnoValue(int error) noexcept {
     if (error == ftl::sys::EINTR) {
         return Error::Interrupted;
     }
-#if !defined(_WIN32)
     if (error == ftl::sys::ENOTEMPTY) {
         return Error::DirectoryNotEmpty;
     }
+#if !defined(_WIN32)
     if (error == ftl::sys::EDQUOT) {
         return Error::NoSpace;
     }
@@ -391,11 +391,9 @@ Error FromErrnoValue(int error) noexcept {
     if (error == ftl::sys::EOVERFLOW || error == ftl::sys::EFBIG) {
         return Error::Overflow;
     }
-#if 1
-    if (error == ftl::sys::EOPNOTSUPP) {
+    if (error == ftl::sys::EOPNOTSUPP || error == ftl::sys::ENOTSUP) {
         return Error::Unsupported;
     }
-#endif
 #endif
     if (error == ftl::sys::EIO) {
         return Error::IoError;

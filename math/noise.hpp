@@ -93,8 +93,23 @@ inline float FoldCoordinate(float value) noexcept {
     return static_cast<float>(static_cast<double>(cell) + fraction);
 }
 
-inline constexpr float Fade(float t) noexcept {
-    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+// Keep scalar noise free of FP contraction so it stays bit-identical to the
+// non-FMA AVX2 kernels when the translation unit is built with -mfma.
+inline float NoContract(float value) noexcept {
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__x86_64__) || defined(__i386__)) && defined(__FMA__) && \
+    defined(__SSE__)
+    __asm__ __volatile__("" : "+x"(value));
+#endif
+    return value;
+}
+
+inline float Fade(float t) noexcept {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    const float t6 = NoContract(t * 6.0f);
+    const float inner = NoContract(t * (t6 - 15.0f));
+    return t3 * (inner + 10.0f);
 }
 
 // Eight unit gradients on a 2D ring: diagonals (+-1,+-1)/sqrt(2), axes.
@@ -187,14 +202,16 @@ inline float Perlin2DImpl(float xIn, float yIn, Uint32 seed) noexcept {
     const Vec2 g10 = Gradient2(Hash2(xi + 1, yi, seed));
     const Vec2 g01 = Gradient2(Hash2(xi, yi + 1, seed));
     const Vec2 g11 = Gradient2(Hash2(xi + 1, yi + 1, seed));
-    const float n00 = g00.x * fx + g00.y * fy;
-    const float n10 = g10.x * (fx - 1.0f) + g10.y * fy;
-    const float n01 = g01.x * fx + g01.y * (fy - 1.0f);
-    const float n11 = g11.x * (fx - 1.0f) + g11.y * (fy - 1.0f);
-    const float bottom = n00 + (n10 - n00) * u;
-    const float top = n01 + (n11 - n01) * u;
+    const float fx1 = fx - 1.0f;
+    const float fy1 = fy - 1.0f;
+    const float n00 = NoContract(g00.x * fx) + NoContract(g00.y * fy);
+    const float n10 = NoContract(g10.x * fx1) + NoContract(g10.y * fy);
+    const float n01 = NoContract(g01.x * fx) + NoContract(g01.y * fy1);
+    const float n11 = NoContract(g11.x * fx1) + NoContract(g11.y * fy1);
+    const float bottom = n00 + NoContract((n10 - n00) * u);
+    const float top = n01 + NoContract((n11 - n01) * u);
     // 1.41421356 compensates the 8-direction ring peak to approx [-1, 1].
-    return (bottom + (top - bottom) * v) * 1.41421356f;
+    return (bottom + NoContract((top - bottom) * v)) * 1.41421356f;
 }
 
 inline float Perlin3DImpl(float xIn, float yIn, float zIn, Uint32 seed) noexcept {
@@ -360,7 +377,8 @@ inline float Fbm2DImpl(float x, float y, int octaves, float lacunarity, float ga
     float frequency = 1.0f;
     for (int octave = 0; octave < octaves; ++octave) {
         const Uint32 octaveSeed = seed + static_cast<Uint32>(octave) * 0x9e3779b9u;
-        sum += amplitude * Perlin2DImpl(x * frequency, y * frequency, octaveSeed);
+        const float value = Perlin2DImpl(x * frequency, y * frequency, octaveSeed);
+        sum += NoContract(amplitude * value);
         amplitude *= gain;
         frequency *= lacunarity;
     }
@@ -575,6 +593,200 @@ inline Vec3 Curl3D(float x, float y, float z, float epsilon = 1e-3f, Uint32 seed
     return Vec3{dPsiZdy - dPsiYdz, dPsiXdz - dPsiZdx, dPsiYdx - dPsiXdy};
 }
 
+#if FTL_MA_AVX2_COMPILED
+#define FTL_NOISE_AVX2_TARGET __attribute__((target("avx2")))
+
+namespace detail {
+
+FTL_NOISE_AVX2_TARGET
+inline __m256i NoiseHashMixAvx2(__m256i value) noexcept {
+    value = _mm256_xor_si256(value, _mm256_srli_epi32(value, 16));
+    value = _mm256_mullo_epi32(value, _mm256_set1_epi32(static_cast<int>(0x7feb352du)));
+    value = _mm256_xor_si256(value, _mm256_srli_epi32(value, 15));
+    value = _mm256_mullo_epi32(value, _mm256_set1_epi32(static_cast<int>(0x846ca68bu)));
+    value = _mm256_xor_si256(value, _mm256_srli_epi32(value, 16));
+    return value;
+}
+
+FTL_NOISE_AVX2_TARGET
+inline __m256i NoiseHash2Avx2(__m256i ix, __m256i iy, __m256i seed) noexcept {
+    __m256i h = _mm256_mullo_epi32(
+        ix, _mm256_set1_epi32(static_cast<int>(0x9e3779b1u)));
+    h = _mm256_xor_si256(
+        h, _mm256_mullo_epi32(iy, _mm256_set1_epi32(static_cast<int>(0x85ebca6bu))));
+    h = _mm256_xor_si256(
+        h, _mm256_mullo_epi32(seed, _mm256_set1_epi32(static_cast<int>(0xc2b2ae35u))));
+    return NoiseHashMixAvx2(h);
+}
+
+FTL_NOISE_AVX2_TARGET
+inline void NoiseGradient2Avx2(__m256i hash, __m256& gx, __m256& gy) noexcept {
+    const __m256i index = _mm256_and_si256(hash, _mm256_set1_epi32(7));
+    const float s = core::kSqrtHalf;
+    const __m256 gxTable =
+        _mm256_setr_ps(s, -s, s, -s, 1.0f, -1.0f, 0.0f, 0.0f);
+    const __m256 gyTable =
+        _mm256_setr_ps(s, s, -s, -s, 0.0f, 0.0f, 1.0f, -1.0f);
+    gx = _mm256_permutevar8x32_ps(gxTable, index);
+    gy = _mm256_permutevar8x32_ps(gyTable, index);
+}
+
+FTL_NOISE_AVX2_TARGET
+inline __m256 NoiseProductAvx2(__m256 a, __m256 b) noexcept {
+#if defined(__FMA__)
+    __m256 value = _mm256_mul_ps(a, b);
+    __asm__ __volatile__("" : "+x"(value));
+    return value;
+#else
+    return _mm256_mul_ps(a, b);
+#endif
+}
+
+FTL_NOISE_AVX2_TARGET
+inline __m256 NoiseFadeAvx2(__m256 t) noexcept {
+    const __m256 t2 = _mm256_mul_ps(t, t);
+    const __m256 t3 = _mm256_mul_ps(t2, t);
+    const __m256 t6 = _mm256_sub_ps(
+        NoiseProductAvx2(t, _mm256_set1_ps(6.0f)), _mm256_set1_ps(15.0f));
+    const __m256 inner = _mm256_add_ps(
+        NoiseProductAvx2(t, t6), _mm256_set1_ps(10.0f));
+    return _mm256_mul_ps(t3, inner);
+}
+
+FTL_NOISE_AVX2_TARGET
+inline int NoisePerlin2DUsableAvx2(__m256 vx, __m256 vy) noexcept {
+    const __m256 signMask = _mm256_set1_ps(-0.0f);
+    const __m256 limit = _mm256_set1_ps(1048576.0f);
+    __m256 ok = _mm256_cmp_ps(_mm256_andnot_ps(signMask, vx), limit, _CMP_LE_OQ);
+    ok = _mm256_and_ps(
+        ok, _mm256_cmp_ps(_mm256_andnot_ps(signMask, vy), limit, _CMP_LE_OQ));
+    return _mm256_movemask_ps(ok);
+}
+
+FTL_NOISE_AVX2_TARGET
+inline __m256 NoisePerlin2DCoreAvx2(__m256 vx, __m256 vy, __m256i seed) noexcept {
+    const __m256i one = _mm256_set1_epi32(1);
+    __m256i xi = _mm256_cvttps_epi32(vx);
+    __m256i yi = _mm256_cvttps_epi32(vy);
+    __m256 fxi = _mm256_cvtepi32_ps(xi);
+    __m256 fyi = _mm256_cvtepi32_ps(yi);
+    xi = _mm256_sub_epi32(
+        xi, _mm256_and_si256(
+                _mm256_castps_si256(_mm256_cmp_ps(fxi, vx, _CMP_GT_OQ)), one));
+    yi = _mm256_sub_epi32(
+        yi, _mm256_and_si256(
+                _mm256_castps_si256(_mm256_cmp_ps(fyi, vy, _CMP_GT_OQ)), one));
+    fxi = _mm256_cvtepi32_ps(xi);
+    fyi = _mm256_cvtepi32_ps(yi);
+    const __m256 fx = _mm256_sub_ps(vx, fxi);
+    const __m256 fy = _mm256_sub_ps(vy, fyi);
+    const __m256 u = NoiseFadeAvx2(fx);
+    const __m256 v = NoiseFadeAvx2(fy);
+    const __m256i xi1 = _mm256_add_epi32(xi, one);
+    const __m256i yi1 = _mm256_add_epi32(yi, one);
+    __m256 g00x = _mm256_setzero_ps();
+    __m256 g00y = _mm256_setzero_ps();
+    __m256 g10x = _mm256_setzero_ps();
+    __m256 g10y = _mm256_setzero_ps();
+    __m256 g01x = _mm256_setzero_ps();
+    __m256 g01y = _mm256_setzero_ps();
+    __m256 g11x = _mm256_setzero_ps();
+    __m256 g11y = _mm256_setzero_ps();
+    NoiseGradient2Avx2(NoiseHash2Avx2(xi, yi, seed), g00x, g00y);
+    NoiseGradient2Avx2(NoiseHash2Avx2(xi1, yi, seed), g10x, g10y);
+    NoiseGradient2Avx2(NoiseHash2Avx2(xi, yi1, seed), g01x, g01y);
+    NoiseGradient2Avx2(NoiseHash2Avx2(xi1, yi1, seed), g11x, g11y);
+    const __m256 oneF = _mm256_set1_ps(1.0f);
+    const __m256 fx1 = _mm256_sub_ps(fx, oneF);
+    const __m256 fy1 = _mm256_sub_ps(fy, oneF);
+    const __m256 n00 =
+        _mm256_add_ps(NoiseProductAvx2(g00x, fx), NoiseProductAvx2(g00y, fy));
+    const __m256 n10 =
+        _mm256_add_ps(NoiseProductAvx2(g10x, fx1), NoiseProductAvx2(g10y, fy));
+    const __m256 n01 =
+        _mm256_add_ps(NoiseProductAvx2(g01x, fx), NoiseProductAvx2(g01y, fy1));
+    const __m256 n11 =
+        _mm256_add_ps(NoiseProductAvx2(g11x, fx1), NoiseProductAvx2(g11y, fy1));
+    const __m256 bottom = _mm256_add_ps(
+        n00, NoiseProductAvx2(_mm256_sub_ps(n10, n00), u));
+    const __m256 top = _mm256_add_ps(
+        n01, NoiseProductAvx2(_mm256_sub_ps(n11, n01), u));
+    const __m256 mixed = _mm256_add_ps(
+        bottom, NoiseProductAvx2(_mm256_sub_ps(top, bottom), v));
+    return _mm256_mul_ps(mixed, _mm256_set1_ps(1.41421356f));
+}
+
+FTL_NOISE_AVX2_TARGET
+inline void Perlin2DBatchAvx2(const float* x, const float* y, float* out,
+                              Size count, Uint32 seed) noexcept {
+    const __m256i seedVector = _mm256_set1_epi32(static_cast<int>(seed));
+    Size i = 0u;
+    for (; i + 8u <= count; i += 8u) {
+        const __m256 vx = _mm256_loadu_ps(x + i);
+        const __m256 vy = _mm256_loadu_ps(y + i);
+        if (NoisePerlin2DUsableAvx2(vx, vy) == 0xFF) {
+            _mm256_storeu_ps(out + i, NoisePerlin2DCoreAvx2(vx, vy, seedVector));
+        } else {
+            for (Size lane = 0u; lane < 8u; ++lane) {
+                out[i + lane] = Perlin2D(x[i + lane], y[i + lane], seed);
+            }
+        }
+    }
+    for (; i < count; ++i) {
+        out[i] = Perlin2D(x[i], y[i], seed);
+    }
+}
+
+FTL_NOISE_AVX2_TARGET
+inline void Fbm2DBatchAvx2(const float* x, const float* y, float* out,
+                           Size count, int octaves, float lacunarity,
+                           float gain, Uint32 seed) noexcept {
+    Size i = 0u;
+    for (; i + 8u <= count; i += 8u) {
+        const __m256 baseX = _mm256_loadu_ps(x + i);
+        const __m256 baseY = _mm256_loadu_ps(y + i);
+        bool usable = NoisePerlin2DUsableAvx2(baseX, baseY) == 0xFF;
+        __m256 sum = _mm256_setzero_ps();
+        if (usable) {
+            float amplitude = 1.0f;
+            float frequency = 1.0f;
+            for (int octave = 0; octave < octaves; ++octave) {
+                const __m256 scaledX =
+                    _mm256_mul_ps(baseX, _mm256_set1_ps(frequency));
+                const __m256 scaledY =
+                    _mm256_mul_ps(baseY, _mm256_set1_ps(frequency));
+                if (NoisePerlin2DUsableAvx2(scaledX, scaledY) != 0xFF) {
+                    usable = false;
+                    break;
+                }
+                const Uint32 octaveSeed =
+                    seed + static_cast<Uint32>(octave) * 0x9e3779b9u;
+                const __m256 value = NoisePerlin2DCoreAvx2(
+                    scaledX, scaledY,
+                    _mm256_set1_epi32(static_cast<int>(octaveSeed)));
+                sum = _mm256_add_ps(
+                    sum, NoiseProductAvx2(_mm256_set1_ps(amplitude), value));
+                amplitude *= gain;
+                frequency *= lacunarity;
+            }
+        }
+        if (usable) {
+            _mm256_storeu_ps(out + i, sum);
+        } else {
+            for (Size lane = 0u; lane < 8u; ++lane) {
+                out[i + lane] = Fbm2D(x[i + lane], y[i + lane], octaves,
+                                      lacunarity, gain, seed);
+            }
+        }
+    }
+    for (; i < count; ++i) {
+        out[i] = Fbm2D(x[i], y[i], octaves, lacunarity, gain, seed);
+    }
+}
+
+} // namespace detail
+#endif
+
 // Batch (SoA) entry points: arrays of coordinates and outputs. Count may be 0.
 inline void Perlin2DBatch(const float* x, const float* y, float* out, Size count,
                           Uint32 seed = 0u) noexcept {
@@ -584,6 +796,12 @@ inline void Perlin2DBatch(const float* x, const float* y, float* out, Size count
                        "Perlin2DBatch получил нулевой указатель при ненулевом count");
         return;
     }
+#if FTL_MA_AVX2_COMPILED
+    if (count >= 8u && Simd::HasAvx2()) {
+        detail::Perlin2DBatchAvx2(x, y, out, count, seed);
+        return;
+    }
+#endif
     for (Size i = 0; i < count; ++i) {
         out[i] = Perlin2D(x[i], y[i], seed);
     }
@@ -610,6 +828,14 @@ inline void Fbm2DBatch(const float* x, const float* y, float* out, Size count, i
                        "Fbm2DBatch получил нулевой указатель при ненулевом count");
         return;
     }
+#if FTL_MA_AVX2_COMPILED
+    if (count >= 8u && Simd::HasAvx2() && octaves > 0 && octaves <= 32 &&
+        core::IsFinite(lacunarity) && core::IsFinite(gain)) {
+        detail::Fbm2DBatchAvx2(x, y, out, count, octaves, lacunarity, gain,
+                               seed);
+        return;
+    }
+#endif
     for (Size i = 0; i < count; ++i) {
         out[i] = Fbm2D(x[i], y[i], octaves, lacunarity, gain, seed);
     }
@@ -656,3 +882,7 @@ inline void Curl3DBatch(const float* x, const float* y, const float* z, Vec3* ou
 }
 
 } // namespace ftl::ma::noise
+
+#if defined(FTL_NOISE_AVX2_TARGET)
+#  undef FTL_NOISE_AVX2_TARGET
+#endif

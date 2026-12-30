@@ -178,6 +178,24 @@ inline bool WriteInteger(char* out, Size capacity, Uint64 magnitude,
         if (outLength != nullptr) {
             *outLength = required;
         }
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        if (!negative && out != nullptr && capacity >= 8u) {
+            const Uint64 quotient = magnitude / 100u;
+            const Uint16 highPair = ftl::mem::detail::LoadU16Unaligned(
+                kDigitPairs + static_cast<Size>(quotient) * 2u);
+            const Uint16 lowPair = ftl::mem::detail::LoadU16Unaligned(
+                kDigitPairs +
+                static_cast<Size>(magnitude - quotient * 100u) * 2u);
+            const Uint32 packed =
+                static_cast<Uint32>(highPair) |
+                (static_cast<Uint32>(lowPair) << 16u);
+            const Uint32 digits =
+                packed >> ((4u - static_cast<unsigned>(digitCount)) * 8u);
+            ftl::mem::StoreU64(out, static_cast<Uint64>(digits));
+            return true;
+        }
+#endif
         if (out == nullptr || capacity < required + 1u) {
             return false;
         }
@@ -334,6 +352,27 @@ inline bool WriteIntegerTyped(char* out, Size capacity, T value,
     }
     return WriteInteger(out, capacity, magnitude, negative, format.Base,
                         format.Uppercase, format.Prefix, outLength);
+}
+
+template <typename T>
+inline bool WriteDefaultInteger(char* out, Size capacity, T value,
+                                Size* outLength) noexcept {
+    using Clean = ftl::RemoveCvT<T>;
+    bool negative = false;
+    Uint64 magnitude = 0;
+    if constexpr (ftl::IsSignedV<Clean>) {
+        const Int64 extended = static_cast<Int64>(value);
+        if (extended < 0) {
+            negative = true;
+            magnitude = static_cast<Uint64>(-(extended + 1)) + 1u;
+        } else {
+            magnitude = static_cast<Uint64>(extended);
+        }
+    } else {
+        magnitude = static_cast<Uint64>(value);
+    }
+    return WriteInteger(out, capacity, magnitude, negative, 10, false, false,
+                        outLength);
 }
 
 inline bool FormatFixedFloat(char* out, Size capacity, long double value,
@@ -700,6 +739,40 @@ inline bool ParseSignedDecimalStrict(const char* text, Clean* out) noexcept {
     if (*cursor == '+' || *cursor == '-') {
         negative = *cursor == '-';
         ++cursor;
+    } else {
+        const unsigned char first =
+            static_cast<unsigned char>(*cursor);
+        if (first >= '1' && first <= '9') {
+            Uint64 accumulator =
+                static_cast<Uint64>(first - static_cast<unsigned char>('0'));
+            ++cursor;
+            Size digits = 1u;
+            for (; digits < 18u; ++digits) {
+                const unsigned digit = static_cast<unsigned>(
+                    static_cast<unsigned char>(*cursor) -
+                    static_cast<unsigned char>('0'));
+                if (digit > 9u) {
+                    break;
+                }
+                accumulator = accumulator * 10u + digit;
+                ++cursor;
+            }
+            if (digits == 18u) {
+                const unsigned digit = static_cast<unsigned>(
+                    static_cast<unsigned char>(*cursor) -
+                    static_cast<unsigned char>('0'));
+                if (digit <= 9u &&
+                    !ParseDecimalTail<Clean>(cursor, accumulator, false,
+                                             positiveMax, negativeMax)) {
+                    return false;
+                }
+            }
+            if (*cursor != '\0' || accumulator > positiveMax) {
+                return false;
+            }
+            *out = static_cast<Clean>(accumulator);
+            return true;
+        }
     }
     if (*cursor < '0' || *cursor > '9') {
         return false;
@@ -883,8 +956,7 @@ bool ToChars(char* out, Size capacity, T value,
         out[length] = '\0';
         return true;
     } else if constexpr (detail::kIsNumericInt<Clean>) {
-        return detail::WriteIntegerTyped(out, capacity, value,
-                                         IntFormat{}, outLength);
+        return detail::WriteDefaultInteger(out, capacity, value, outLength);
     } else if constexpr (ftl::IsSameV<Clean, float>) {
         return detail::FormatFloatValue(out, capacity, value,
                                         FloatFormat{9, false}, outLength);

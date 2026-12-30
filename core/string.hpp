@@ -94,15 +94,9 @@ public:
         if (other.IsHeap()) {
             Storage_.Heap_ = other.Storage_.Heap_;
         } else {
-            Uint64 low = ftl::mem::LoadU64(other.Storage_.Inline_);
-            Uint64 high = ftl::mem::LoadU64(other.Storage_.Inline_ + 8);
-            // Keep split 8-byte moves so GCC does not merge them into a
-            // 16-byte reload of the just-stored substr temporary.
-#if defined(__GNUC__) || defined(__clang__)
-            __asm__ __volatile__("" : "+r"(low), "+r"(high));
-#endif
-            ftl::mem::StoreU64(Storage_.Inline_, low);
-            ftl::mem::StoreU64(Storage_.Inline_ + 8, high);
+            const Uint64 low = ftl::mem::LoadU64(other.Storage_.Inline_);
+            const Uint64 high = ftl::mem::LoadU64(other.Storage_.Inline_ + 8);
+            StoreInline16(Storage_.Inline_, low, high);
         }
         other.ResetInlineEmpty();
     }
@@ -741,13 +735,33 @@ private:
     }
 
     string(Uint64 low, Uint64 high, InlineWordsTag) noexcept {
-        ftl::mem::StoreU64(Storage_.Inline_, low);
-        ftl::mem::StoreU64(Storage_.Inline_ + 8, high);
+        StoreInline16(Storage_.Inline_, low, high);
     }
 
 #if FTL_CORE_STRING_INLINE_WORDS
     FTL_CORE_STRING_ALWAYS_INLINE static string SliceInlineWords(
         Uint64 low, Uint64 high, Size position, Size actual) noexcept {
+        if (actual <= 8u) {
+            Uint64 outLow = 0;
+            if (position + actual <= 8u) {
+                outLow = low >> (static_cast<unsigned>(position) * 8u);
+            } else if (position >= 8u) {
+                outLow = high >> (static_cast<unsigned>(position - 8u) * 8u);
+            } else {
+                const unsigned shift = static_cast<unsigned>(position) * 8u;
+                outLow = (low >> shift) | (high << (64u - shift));
+            }
+            outLow &= kLowByteMasks[actual];
+            return string(outLow, 0, InlineWordsTag{});
+        }
+#if defined(__SIZEOF_INT128__)
+        const __uint128_t storage =
+            (static_cast<__uint128_t>(high) << 64) | low;
+        const __uint128_t shifted =
+            storage >> (static_cast<unsigned>(position) * 8u);
+        Uint64 outLow = static_cast<Uint64>(shifted);
+        Uint64 outHigh = static_cast<Uint64>(shifted >> 64);
+#else
         const bool upper = position >= 8;
         const unsigned byteShift =
             static_cast<unsigned>(position & 7u) * 8u;
@@ -758,13 +772,9 @@ private:
             (upper || byteShift == 0u) ? 0ULL : ~0ULL;
         Uint64 outLow = (selected >> byteShift) | (carry & carryMask);
         Uint64 outHigh = upper ? 0ULL : (high >> byteShift);
-        if (actual <= 8) {
-            outLow &= kLowByteMasks[actual];
-            outHigh = 0;
-        } else {
-            const unsigned extra = static_cast<unsigned>(actual - 8);
-            outHigh &= kLowByteMasks[extra];
-        }
+#endif
+        const unsigned extra = static_cast<unsigned>(actual - 8u);
+        outHigh &= kLowByteMasks[extra];
         return string(outLow, outHigh, InlineWordsTag{});
     }
 
@@ -848,6 +858,22 @@ private:
     FTL_CORE_STRING_ALWAYS_INLINE static void Zero16(char* dst) noexcept {
         ftl::mem::StoreU64(dst, 0);
         ftl::mem::StoreU64(dst + 8, 0);
+    }
+
+    FTL_CORE_STRING_ALWAYS_INLINE static void StoreInline16(char* dst,
+                                                              Uint64 low,
+                                                              Uint64 high) noexcept {
+#if defined(__SSE2__) && defined(__x86_64__) && \
+    !defined(FTL_SIMD_DISABLE_SSE2) && \
+    (defined(__GNUC__) || defined(__clang__))
+        typedef long long FtlInlineV2Di __attribute__((vector_size(16)));
+        const FtlInlineV2Di value = {static_cast<long long>(low),
+                                     static_cast<long long>(high)};
+        __builtin_memcpy(dst, &value, 16);
+#else
+        ftl::mem::StoreU64(dst, low);
+        ftl::mem::StoreU64(dst + 8, high);
+#endif
     }
 
     FTL_CORE_STRING_ALWAYS_INLINE static void Copy16(char* dst, const char* src) noexcept {
@@ -975,21 +1001,29 @@ private:
         Uint64 low, Uint64 high) noexcept {
         const Uint64 lowMask = ZeroByteMask(low);
         const Uint64 highMask = ZeroByteMask(high);
-        const Uint64 marker = static_cast<Uint64>(1) << 63;
-        const Size lowPos =
-            static_cast<Size>(CountTrailingZeros64(lowMask | marker)) >> 3;
-        const Size highPos =
-            8u + (static_cast<Size>(CountTrailingZeros64(
-                      highMask | marker)) >> 3);
-        const Uint64 selectLow =
-            0ULL - static_cast<Uint64>(lowMask != 0);
-        return (lowPos & selectLow) | (highPos & ~selectLow);
+        const bool lowHas = lowMask != 0;
+        const Uint64 selected = lowHas ? lowMask : highMask;
+        const Size bias = lowHas ? 0u : 8u;
+        return bias + (static_cast<Size>(CountTrailingZeros64(selected)) >> 3);
     }
 
     FTL_CORE_STRING_ALWAYS_INLINE Size InlineSize() const noexcept {
 #if FTL_CORE_STRING_INLINE_WORDS
+#  if defined(__SSE2__) && defined(__x86_64__) && \
+      !defined(FTL_SIMD_DISABLE_SSE2) && \
+      (defined(__GNUC__) || defined(__clang__))
+        typedef char FtlStringSizeVec16 __attribute__((vector_size(16)));
+        FtlStringSizeVec16 bytes;
+        __builtin_memcpy(&bytes, Storage_.Inline_, sizeof(bytes));
+        const FtlStringSizeVec16 zeros = {};
+        Uint32 mask = static_cast<Uint32>(
+            __builtin_ia32_pmovmskb128(bytes == zeros));
+        // Inline strings keep byte 15 zero, so the mask is never zero.
+        return static_cast<Size>(__builtin_ctz(mask));
+#  else
         return InlineSizeFromWords(ftl::mem::LoadU64(Storage_.Inline_),
                                    ftl::mem::LoadU64(Storage_.Inline_ + 8));
+#  endif
 #else
         for (Size i = 0; i <= kInlineCapacity; ++i) {
             if (Storage_.Inline_[i] == '\0') {
@@ -1261,6 +1295,30 @@ private:
         return Reallocate(newCapacity);
     }
 
+    // Appends a zero-padded chunk to an inline string; bytes at or after
+    // oldSize (mutable data() may leave stale bytes) are discarded.
+    // Requires oldSize + chunkLength <= kInlineCapacity and oldSize > 0.
+    FTL_CORE_STRING_ALWAYS_INLINE void StoreInlineAppended(
+        Uint64 low, Uint64 high, Uint64 chunkLow, Uint64 chunkHigh,
+        Size oldSize) noexcept {
+        if (oldSize < 8u) {
+            const unsigned shift = static_cast<unsigned>(oldSize) * 8u;
+            ftl::mem::StoreU64(
+                Storage_.Inline_,
+                (low & kLowByteMasks[oldSize]) | (chunkLow << shift));
+            ftl::mem::StoreU64(
+                Storage_.Inline_ + 8,
+                (chunkLow >> (64u - shift)) | (chunkHigh << shift));
+        } else {
+            const unsigned shift =
+                static_cast<unsigned>(oldSize - 8u) * 8u;
+            ftl::mem::StoreU64(Storage_.Inline_, low);
+            ftl::mem::StoreU64(
+                Storage_.Inline_ + 8,
+                (high & kLowByteMasks[oldSize - 8u]) | (chunkLow << shift));
+        }
+    }
+
     FTL_CORE_STRING_ALWAYS_INLINE bool AppendBytes(const char* bytes,
                                                    Size length,
                                                    bool knownNoNul) noexcept {
@@ -1289,27 +1347,7 @@ private:
                     ftl::mem::LoadU64(Storage_.Inline_ + 8);
                 const Size oldSize = InlineSizeFromWords(low, high);
                 if (oldSize <= kInlineCapacity - length) {
-                    const Size maskIndex = oldSize & 7u;
-                    const Uint64 keepMask = kLowByteMasks[maskIndex];
-                    const unsigned shift =
-                        static_cast<unsigned>(maskIndex) * 8u;
-                    const unsigned inverseShift = (64u - shift) & 63u;
-                    const Uint64 lowerMask =
-                        0ULL - static_cast<Uint64>(oldSize < 8);
-                    const Uint64 carryMask =
-                        0ULL - static_cast<Uint64>(oldSize != 0);
-                    const Uint64 lowerLow =
-                        (low & keepMask) | (chunk << shift);
-                    const Uint64 lowerHigh =
-                        ((chunk >> inverseShift) & carryMask);
-                    const Uint64 upperHigh =
-                        (high & keepMask) | (chunk << shift);
-                    const Uint64 newLow =
-                        (lowerLow & lowerMask) | (low & ~lowerMask);
-                    const Uint64 newHigh =
-                        (lowerHigh & lowerMask) | (upperHigh & ~lowerMask);
-                    ftl::mem::StoreU64(Storage_.Inline_, newLow);
-                    ftl::mem::StoreU64(Storage_.Inline_ + 8, newHigh);
+                    StoreInlineAppended(low, high, chunk, 0, oldSize);
                     return true;
                 }
             } else if (length <= kInlineCapacity) {
@@ -1327,8 +1365,7 @@ private:
                     }
                 }
                 if (Storage_.Inline_[0] == '\0') {
-                    ftl::mem::StoreU64(Storage_.Inline_, chunkLow);
-                    ftl::mem::StoreU64(Storage_.Inline_ + 8, chunkHigh);
+                    StoreInline16(Storage_.Inline_, chunkLow, chunkHigh);
                     return true;
                 }
                 const Uint64 low = ftl::mem::LoadU64(Storage_.Inline_);
@@ -1336,16 +1373,8 @@ private:
                     ftl::mem::LoadU64(Storage_.Inline_ + 8);
                 const Size oldSize = InlineSizeFromWords(low, high);
                 if (oldSize <= kInlineCapacity - length) {
-                    const unsigned shift =
-                        static_cast<unsigned>(oldSize) * 8u;
-                    const Uint64 carryLow =
-                        oldSize == 0 ? 0ULL : (chunkLow >> (64u - shift));
-                    const Uint64 newLow =
-                        (low & kLowByteMasks[oldSize & 7u]) |
-                        (chunkLow << shift);
-                    const Uint64 newHigh = carryLow | (chunkHigh << shift);
-                    ftl::mem::StoreU64(Storage_.Inline_, newLow);
-                    ftl::mem::StoreU64(Storage_.Inline_ + 8, newHigh);
+                    StoreInlineAppended(low, high, chunkLow, chunkHigh,
+                                        oldSize);
                     return true;
                 }
             }

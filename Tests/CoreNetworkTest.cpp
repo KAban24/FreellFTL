@@ -1,3 +1,6 @@
+#if !defined(_WIN32)
+#  define FTL_REACTOR_TEST_HOOKS 1
+#endif
 #include "core/network.hpp"
 #include "core/packet.hpp"
 
@@ -327,12 +330,27 @@ void TestSocketsAndAddresses() {
 
     TcpListener listener;
     CHECK(listener.OpenIpv4().Ok());
+#if defined(_WIN32)
+    CHECK(listener.SetReuseAddress(true).Error == SocketError::NotSupported);
+    CHECK(listener.SetReuseAddress(false).Ok());
+    CHECK(listener.SetExclusiveAddressUse(true).Ok());
+#else
     CHECK(listener.SetReuseAddress(true).Ok());
+#endif
     CHECK(listener.Bind(Address::LoopbackIpv4(0)).Ok());
     CHECK(listener.Listen(16).Ok());
     u16 port = 0;
     CHECK(listener.LocalPort(&port).Ok());
     CHECK(port != 0);
+
+    TcpListener duplicate;
+    CHECK(duplicate.OpenIpv4().Ok());
+    const SocketResult duplicateBind =
+        duplicate.Bind(Address::LoopbackIpv4(port), true);
+    CHECK(!duplicateBind.Ok());
+    CHECK(duplicateBind.Error == SocketError::AddressInUse ||
+          duplicateBind.Error == SocketError::PermissionDenied);
+    CHECK(duplicate.Close().Ok());
 
     TcpStream client;
     CHECK(TcpStream::Connect(Address::LoopbackIpv4(port), &client, 2000).Ok());
@@ -364,6 +382,19 @@ void TestSocketsAndAddresses() {
     CHECK(receiver.Bind(Address::LoopbackIpv4(0)).Ok());
     Address receiverAddress;
     CHECK(receiver.LocalAddress(&receiverAddress).Ok());
+#if defined(_WIN32)
+    UdpSocket duplicateUdp;
+    CHECK(duplicateUdp.OpenIpv4().Ok());
+    const SocketResult reuseUdpBind =
+        duplicateUdp.Bind(Address::LoopbackIpv4(receiverAddress.Port()), true);
+    CHECK(reuseUdpBind.Error == SocketError::NotSupported);
+    const SocketResult duplicateUdpBind =
+        duplicateUdp.Bind(Address::LoopbackIpv4(receiverAddress.Port()), false);
+    CHECK(!duplicateUdpBind.Ok());
+    CHECK(duplicateUdpBind.Error == SocketError::AddressInUse ||
+          duplicateUdpBind.Error == SocketError::PermissionDenied);
+    CHECK(duplicateUdp.Close().Ok());
+#endif
     CHECK(sender.SendTo("udp", 3, receiverAddress, 2000).Ok());
     char datagram[8] = {};
     Address senderAddress;
@@ -440,12 +471,177 @@ ServerConfig BaseConfig(u32 workers, usize maxConnections) {
     return config;
 }
 
+bool BestAsyncIoAvailable() {
+#if !defined(_WIN32)
+    if constexpr (BestReactorBackend::kAsyncIo) {
+        IoUringBackend<16> probe;
+        if (probe.Init() != ReactorError::None) {
+            return false;
+        }
+        const bool available = probe.AsyncIoAvailable();
+        (void)probe.Close();
+        return available;
+    }
+#endif
+    return false;
+}
+
+class MinimalCustomBackend {
+public:
+    static constexpr const char* Name() noexcept { return "minimal_select"; }
+    ReactorError Init() noexcept { return Inner_.Init(); }
+    ReactorError Close() noexcept { return Inner_.Close(); }
+    bool IsValid() const noexcept { return Inner_.IsValid(); }
+    ReactorError LastError() const noexcept { return Inner_.LastError(); }
+    ReactorError Add(ReactorFd fd, Interest interest,
+                     ReactorToken token) noexcept {
+        return Inner_.Add(fd, interest, token);
+    }
+    ReactorError Modify(ReactorFd fd, Interest interest,
+                        ReactorToken token) noexcept {
+        return Inner_.Modify(fd, interest, token);
+    }
+    ReactorError Remove(ReactorFd fd) noexcept { return Inner_.Remove(fd); }
+    Result<ReadyEvents> Wait(ftl::span<Event> out, i32 timeoutMs) noexcept {
+        return Inner_.Wait(out, timeoutMs);
+    }
+    ReactorError Wake() noexcept { return Inner_.Wake(); }
+    ReactorError DrainWake() noexcept { return Inner_.DrainWake(); }
+
+private:
+    SelectBackend<1024> Inner_;
+};
+
+static_assert(ReactorBackend<MinimalCustomBackend>);
+
+struct FaultAsyncState {
+    std::atomic<u32> failRecv{0};
+    std::atomic<u32> failSend{0};
+    std::atomic<u32> cancelBusy{0};
+    std::atomic<u32> cancelInterrupted{0};
+    std::atomic<u32> cancelCalls{0};
+    std::atomic<bool> cancelFatal{false};
+    std::atomic<bool> armWaitZeroOnCancel{false};
+    std::atomic<bool> waitZeroOnce{false};
+};
+
+FaultAsyncState gFaultAsync;
+
+void ResetFaultAsync() {
+    gFaultAsync.failRecv.store(0);
+    gFaultAsync.failSend.store(0);
+    gFaultAsync.cancelBusy.store(0);
+    gFaultAsync.cancelInterrupted.store(0);
+    gFaultAsync.cancelCalls.store(0);
+    gFaultAsync.cancelFatal.store(false);
+    gFaultAsync.armWaitZeroOnCancel.store(false);
+    gFaultAsync.waitZeroOnce.store(false);
+}
+
+class FaultAsyncBackend {
+public:
+    using Inner = IoUringBackend<1024>;
+    using Completion = Inner::Completion;
+    static constexpr const char* Name() noexcept { return "fault_io_uring"; }
+    static constexpr bool kAsyncIo = Inner::kAsyncIo;
+
+    ReactorError Init() noexcept { return Inner_.Init(); }
+    ReactorError Close() noexcept { return Inner_.Close(); }
+    bool IsValid() const noexcept { return Inner_.IsValid(); }
+    ReactorError LastError() const noexcept { return Inner_.LastError(); }
+    const char* ActiveBackendName() const noexcept {
+        return Inner_.ActiveBackendName();
+    }
+    bool UsingFallback() const noexcept { return Inner_.UsingFallback(); }
+    bool AsyncIoAvailable() const noexcept {
+        return Inner_.AsyncIoAvailable();
+    }
+    ReactorError Add(ReactorFd fd, Interest interest,
+                     ReactorToken token) noexcept {
+        return Inner_.Add(fd, interest, token);
+    }
+    ReactorError Modify(ReactorFd fd, Interest interest,
+                        ReactorToken token) noexcept {
+        return Inner_.Modify(fd, interest, token);
+    }
+    ReactorError Remove(ReactorFd fd) noexcept { return Inner_.Remove(fd); }
+    Result<ReadyEvents> Wait(ftl::span<Event> out, i32 timeoutMs) noexcept {
+        return Inner_.Wait(out, timeoutMs);
+    }
+    ReactorError Wake() noexcept { return Inner_.Wake(); }
+    ReactorError DrainWake() noexcept { return Inner_.DrainWake(); }
+    ReactorError SubmitAccept(ReactorFd fd, void* address,
+                              void* addressLength, int flags,
+                              u64 userData) noexcept {
+        return Inner_.SubmitAccept(fd, address, addressLength, flags, userData);
+    }
+    ReactorError SubmitRecv(ReactorFd fd, void* buffer, u32 length,
+                            u64 userData, u32 flags = 0) noexcept {
+        if (Consume(gFaultAsync.failRecv)) {
+            return ReactorError::Interrupted;
+        }
+        return Inner_.SubmitRecv(fd, buffer, length, userData, flags);
+    }
+    ReactorError SubmitSend(ReactorFd fd, const void* buffer, u32 length,
+                            u32 flags, u64 userData) noexcept {
+        if (Consume(gFaultAsync.failSend)) {
+            return ReactorError::Interrupted;
+        }
+        return Inner_.SubmitSend(fd, buffer, length, flags, userData);
+    }
+    ReactorError SubmitCancel(u64 userData) noexcept {
+        gFaultAsync.cancelCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gFaultAsync.armWaitZeroOnCancel.exchange(
+                false, std::memory_order_acq_rel)) {
+            gFaultAsync.waitZeroOnce.store(true, std::memory_order_release);
+        }
+        if (gFaultAsync.cancelFatal.load(std::memory_order_relaxed)) {
+            return ReactorError::IoError;
+        }
+        if (Consume(gFaultAsync.cancelBusy)) {
+            return ReactorError::Busy;
+        }
+        if (Consume(gFaultAsync.cancelInterrupted)) {
+            return ReactorError::Interrupted;
+        }
+        return Inner_.SubmitCancel(userData);
+    }
+    ReactorError Submit() noexcept { return Inner_.Submit(); }
+    Result<usize> WaitCompletions(ftl::span<Completion> out,
+                                  i32 timeoutMs) noexcept {
+        if (gFaultAsync.waitZeroOnce.exchange(false,
+                                             std::memory_order_acq_rel)) {
+            return Result<usize>(0u);
+        }
+        return Inner_.WaitCompletions(out, timeoutMs);
+    }
+
+private:
+    static bool Consume(std::atomic<u32>& counter) noexcept {
+        u32 value = counter.load(std::memory_order_relaxed);
+        while (value != 0) {
+            if (counter.compare_exchange_weak(
+                    value, value - 1u, std::memory_order_relaxed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Inner Inner_;
+};
+
 void TestMultiWorkerEcho() {
     EchoCtx context;
     ServerConfig config = BaseConfig(2, 128);
     config.Context = &context;
     HighloadServer<EchoHandler> server(config);
-    CHECK(server.WorkerCount() == 2);
+#if defined(_WIN32)
+    constexpr u32 kExpectedWorkers = 1;
+#else
+    constexpr u32 kExpectedWorkers = 2;
+#endif
+    CHECK(server.WorkerCount() == kExpectedWorkers);
     CHECK(server.Start() == ReactorError::None);
     CHECK(server.IsRunning());
     CHECK(server.Port() != 0);
@@ -472,16 +668,20 @@ void TestMultiWorkerEcho() {
     CHECK(stats.Requests >= static_cast<u64>(kConnections));
     CHECK(stats.BytesRead >= static_cast<u64>(kConnections));
     CHECK(stats.BytesWritten >= static_cast<u64>(kConnections));
-    CHECK(stats.Workers == 2);
+    CHECK(stats.Workers == kExpectedWorkers);
     CHECK(context.workerAccepts[0].load() > 0);
+#if !defined(_WIN32)
     CHECK(context.workerAccepts[1].load() > 0);
+#endif
     CHECK(server.WorkerStatsFor(0).Accepted > 0);
+#if !defined(_WIN32)
     CHECK(server.WorkerStatsFor(1).Accepted > 0);
+#endif
     CHECK(server.WakeWorker(0) == ReactorError::None);
     CHECK(server.WakeAll() == ReactorError::None);
     CHECK(server.Stop() == ReactorError::None);
     CHECK(!server.IsRunning());
-    CHECK(server.Stats().Workers == 2);
+    CHECK(server.Stats().Workers == kExpectedWorkers);
     std::printf("[ OK ] multi-worker echo %llu/%llu workers\n",
                 static_cast<unsigned long long>(context.workerAccepts[0].load()),
                 static_cast<unsigned long long>(context.workerAccepts[1].load()));
@@ -489,6 +689,10 @@ void TestMultiWorkerEcho() {
 
 template <typename Backend>
 void TestExplicitBackend(const char* name) {
+    if constexpr (!Backend::kAvailable) {
+        std::printf("[SKIP] explicit backend %s unavailable\n", name);
+        return;
+    }
     EchoCtx context;
     ServerConfig config = BaseConfig(1, 16);
     config.Context = &context;
@@ -508,6 +712,587 @@ void TestExplicitBackend(const char* name) {
     CHECK(server.Stop() == ReactorError::None);
     std::printf("[ OK ] explicit backend echo %s\n", name);
 }
+
+void TestCustomBackendWithoutAsyncTraits() {
+    EchoCtx context;
+    ServerConfig config = BaseConfig(1, 8);
+    config.Context = &context;
+    HighloadServer<EchoHandler, MinimalCustomBackend> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    CHECK(server.IsRunning());
+    CHECK(std::strcmp(server.ActiveBackendName(), "minimal_select") == 0);
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    CHECK(stream.SendAll("custom", 6, 2000).Ok());
+    char reply[6] = {};
+    CHECK(stream.RecvExact(reply, 6, 2000).Ok());
+    CHECK(std::memcmp(reply, "custom", 6) == 0);
+    (void)stream.Close();
+    CHECK(WaitUntil([&] { return server.Stats().Closed >= 1; }, 2000));
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] custom backend without async traits\n");
+}
+
+void TestBackendCapacityClamp() {
+    EchoCtx context;
+    ServerConfig config = BaseConfig(1, 64);
+    config.Context = &context;
+    HighloadServer<EchoHandler, SelectBackend<16>> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    CHECK(server.Config().MaxConnectionsPerWorker == 15);
+    CHECK(server.IsRunning());
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    CHECK(stream.SendAll("cap", 3, 2000).Ok());
+    char reply[3] = {};
+    CHECK(stream.RecvExact(reply, 3, 2000).Ok());
+    CHECK(std::memcmp(reply, "cap", 3) == 0);
+    (void)stream.Close();
+    CHECK(WaitUntil([&] { return server.Stats().Closed >= 1; }, 2000));
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] backend capacity clamp\n");
+}
+
+struct SlowReplyCtx {
+    std::atomic<u64> replies{0};
+};
+
+struct SlowReplyHandler {
+    SlowReplyCtx* ContextOf(WorkerContext& worker) noexcept {
+        return static_cast<SlowReplyCtx*>(worker.Config().Context);
+    }
+    void OnOpen(WorkerContext&, Connection& conn) noexcept {
+        conn.SetPhase(ConnectionPhase::Processing);
+    }
+    usize OnData(WorkerContext& worker, Connection& conn,
+                 ByteSpan data) noexcept {
+        std::this_thread::sleep_for(std::chrono::milliseconds(90));
+        (void)conn.Send(data);
+        ContextOf(worker)->replies.fetch_add(1, std::memory_order_relaxed);
+        return data.Length;
+    }
+};
+
+void TestDirectSendPhaseTimer() {
+    SlowReplyCtx context;
+    ServerConfig config = BaseConfig(1, 16);
+    config.Context = &context;
+    config.ProcessingTimeoutMs = 100;
+    config.IdleTimeoutMs = 0;
+    HighloadServer<SlowReplyHandler, SelectBackend<1024>> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    CHECK(stream.SendAll("a", 1, 2000).Ok());
+    char reply = 0;
+    CHECK(stream.RecvExact(&reply, 1, 2000).Ok());
+    CHECK(reply == 'a');
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(stream.SendAll("b", 1, 2000).Ok());
+    reply = 0;
+    CHECK(stream.RecvExact(&reply, 1, 2000).Ok());
+    CHECK(reply == 'b');
+    CHECK(context.replies.load() >= 2);
+    (void)stream.Close();
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] direct-send phase timer reset\n");
+}
+
+void TestAsyncInterruptedRetry() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async interrupted retry unavailable\n");
+        return;
+    }
+    ResetFaultAsync();
+    gFaultAsync.failRecv.store(1);
+    gFaultAsync.failSend.store(1);
+    EchoCtx context;
+    ServerConfig config = BaseConfig(1, 16);
+    config.Context = &context;
+    HighloadServer<EchoHandler, FaultAsyncBackend> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    const char* messages[2] = {"alpha", "beta"};
+    for (int i = 0; i < 2; ++i) {
+        const usize length = std::strlen(messages[i]);
+        CHECK(stream.SendAll(messages[i], length, 2000).Ok());
+        char reply[8] = {};
+        CHECK(stream.RecvExact(reply, length, 2000).Ok());
+        CHECK(std::memcmp(reply, messages[i], length) == 0);
+    }
+    CHECK(server.Stats().Closed == 0);
+    (void)stream.Close();
+    CHECK(WaitUntil([&] { return server.Stats().Closed >= 1; }, 2000));
+    CHECK(server.Stop() == ReactorError::None);
+    ResetFaultAsync();
+    std::printf("[ OK ] async interrupted retry keeps connection alive\n");
+}
+
+void TestAsyncCancelRetryOnStop() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async cancel retry unavailable\n");
+        return;
+    }
+    {
+        ResetFaultAsync();
+        gFaultAsync.cancelBusy.store(10);
+        gFaultAsync.cancelInterrupted.store(10);
+        gFaultAsync.armWaitZeroOnCancel.store(true);
+        EchoCtx context;
+        ServerConfig config = BaseConfig(1, 8);
+        config.Context = &context;
+        HighloadServer<EchoHandler, FaultAsyncBackend> server(config);
+        CHECK(server.Start() == ReactorError::None);
+        const Clock::time_point start = Clock::now();
+        CHECK(server.Stop() == ReactorError::None);
+        CHECK(ElapsedMs(start) < 3000);
+        CHECK(gFaultAsync.cancelCalls.load() > 0);
+        CHECK(gFaultAsync.cancelBusy.load() == 0);
+        CHECK(gFaultAsync.cancelInterrupted.load() == 0);
+    }
+    {
+        ResetFaultAsync();
+        gFaultAsync.cancelFatal.store(true);
+        EchoCtx context;
+        ServerConfig config = BaseConfig(1, 8);
+        config.Context = &context;
+        HighloadServer<EchoHandler, FaultAsyncBackend> server(config);
+        CHECK(server.Start() == ReactorError::None);
+        const Clock::time_point start = Clock::now();
+        CHECK(server.Stop() == ReactorError::None);
+        CHECK(ElapsedMs(start) < 3000);
+        CHECK(gFaultAsync.cancelCalls.load() > 0);
+    }
+    ResetFaultAsync();
+    std::printf("[ OK ] async cancel retry/fatal stop returns\n");
+}
+
+struct AsyncBatchCtx {
+    std::atomic<int> nextId{0};
+    std::atomic<bool> firstSleepStarted{false};
+    std::atomic<u64> echoes{0};
+    std::atomic<u64> closes{0};
+    std::atomic<int> timeoutCloses{0};
+};
+
+struct AsyncBatchHandler {
+    AsyncBatchCtx* ContextOf(WorkerContext& worker) noexcept {
+        return static_cast<AsyncBatchCtx*>(worker.Config().Context);
+    }
+    void OnOpen(WorkerContext& worker, Connection& conn) noexcept {
+        AsyncBatchCtx* context = ContextOf(worker);
+        const int id = context->nextId.fetch_add(1, std::memory_order_relaxed);
+        conn.SetPhase(ConnectionPhase::Processing);
+        if (id == 0) {
+            context->firstSleepStarted.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+        } else if (id == 1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+        }
+    }
+    usize OnData(WorkerContext& worker, Connection& conn,
+                 ByteSpan data) noexcept {
+        AsyncBatchCtx* context = ContextOf(worker);
+        conn.SetPhase(ConnectionPhase::Idle);
+        conn.MarkRequestComplete();
+        (void)conn.Send(data);
+        context->echoes.fetch_add(1, std::memory_order_relaxed);
+        return data.Length;
+    }
+    void OnClose(WorkerContext& worker, Connection&, CloseReason reason) noexcept {
+        AsyncBatchCtx* context = ContextOf(worker);
+        context->closes.fetch_add(1, std::memory_order_relaxed);
+        if (reason == CloseReason::ProcessingTimeout) {
+            context->timeoutCloses.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+void TestAsyncBatchCacheInvalidation() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async batch cache invalidation unavailable\n");
+        return;
+    }
+    AsyncBatchCtx context;
+    ServerConfig config = BaseConfig(1, 16);
+    config.Context = &context;
+    config.ProcessingTimeoutMs = 100;
+    config.IdleTimeoutMs = 0;
+    HighloadServer<AsyncBatchHandler> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream first;
+    CHECK(TcpStream::Connect(target, &first, 2000).Ok());
+    CHECK(WaitUntil([&] {
+        return context.firstSleepStarted.load(std::memory_order_acquire);
+    }, 2000));
+    TcpStream second;
+    TcpStream third;
+    CHECK(TcpStream::Connect(target, &second, 2000).Ok());
+    CHECK(TcpStream::Connect(target, &third, 2000).Ok());
+    CHECK(third.SendAll("C", 1, 2000).Ok());
+    char reply = 0;
+    CHECK(third.RecvExact(&reply, 1, 3000).Ok());
+    CHECK(reply == 'C');
+    CHECK(context.echoes.load() >= 1);
+    CHECK(context.timeoutCloses.load() >= 1);
+    (void)first.Close();
+    (void)second.Close();
+    (void)third.Close();
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] async batch cache invalidation\n");
+}
+
+#if !defined(_WIN32)
+struct EnterCountCtx {
+    std::atomic<u32> submitCalls{0};
+};
+
+long HookEnterCount(void* raw, long fd, u32 toSubmit, u32 minComplete,
+                    u32 flags, long arg, long argSize) noexcept {
+    if (toSubmit > 0) {
+        static_cast<EnterCountCtx*>(raw)->submitCalls.fetch_add(
+            1, std::memory_order_relaxed);
+    }
+    return ftl::sys::RawSyscall(
+        reactor_detail::kSysIoUringEnter, fd, static_cast<long>(toSubmit),
+        static_cast<long>(minComplete), static_cast<long>(flags), arg,
+        argSize);
+}
+
+struct EnterEintrCtx {
+    std::atomic<bool> armed{true};
+};
+
+long HookEnterEintrOnce(void* raw, long fd, u32 toSubmit, u32 minComplete,
+                        u32 flags, long arg, long argSize) noexcept {
+    EnterEintrCtx* context = static_cast<EnterEintrCtx*>(raw);
+    if (toSubmit > 0 &&
+        context->armed.exchange(false, std::memory_order_acq_rel)) {
+        return -4;
+    }
+    return ftl::sys::RawSyscall(
+        reactor_detail::kSysIoUringEnter, fd, static_cast<long>(toSubmit),
+        static_cast<long>(minComplete), static_cast<long>(flags), arg,
+        argSize);
+}
+
+void TestAsyncWaitCompletionsFlush() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async wait completions flush unavailable\n");
+        return;
+    }
+    int fds[2] = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(ring.AsyncIoAvailable());
+    using Completion = IoUringBackend<16>::Completion;
+    char buffers[8][1] = {};
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK(ring.SubmitRecv(static_cast<ReactorFd>(fds[0]), &buffers[i][0],
+                              1, 0x100u + i, 0) == ReactorError::None);
+    }
+    CHECK(ring.Submit() == ReactorError::None);
+    const char bytes[8] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
+    CHECK(::write(fds[1], bytes, sizeof(bytes)) == 8);
+    Completion out[1];
+    Result<usize> ready =
+        ring.WaitCompletions(ftl::span<Completion>(out, 1), 1000);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const char sentByte = 'z';
+    CHECK(ring.SubmitSend(static_cast<ReactorFd>(fds[1]), &sentByte, 1, 0,
+                          0x999u) == ReactorError::None);
+    EnterCountCtx counter;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &counter;
+    hooks.Enter = &HookEnterCount;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    ready = ring.WaitCompletions(ftl::span<Completion>(out, 1), 0);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 1);
+    CHECK(counter.submitCalls.load() >= 1);
+    u32 seen = 2;
+    for (int attempt = 0; attempt < 100 && seen < 9; ++attempt) {
+        Completion batch[16];
+        ready = ring.WaitCompletions(ftl::span<Completion>(batch, 16), 200);
+        if (!ready) {
+            break;
+        }
+        seen += static_cast<u32>(ready.value);
+        if (ready.value == 0) {
+            break;
+        }
+    }
+    CHECK(seen == 9);
+    CHECK(ring.Close() == ReactorError::None);
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    std::printf("[ OK ] async WaitCompletions flushes SQ\n");
+}
+
+void TestAsyncSubmitEintrOnFullSq() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async SQ full EINTR unavailable\n");
+        return;
+    }
+    int fds[2] = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(ring.AsyncIoAvailable());
+    char buffer[1] = {};
+    EnterEintrCtx context;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &context;
+    hooks.Enter = &HookEnterEintrOnce;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    bool sawInterrupted = false;
+    for (u32 i = 0; i < 4096; ++i) {
+        const ReactorError error = ring.SubmitRecv(
+            static_cast<ReactorFd>(fds[0]), buffer, 1, 0x2000u + i, 0);
+        if (error == ReactorError::Interrupted) {
+            sawInterrupted = true;
+            const ReactorError retry = ring.SubmitRecv(
+                static_cast<ReactorFd>(fds[0]), buffer, 1, 0x4000u + i, 0);
+            CHECK(retry == ReactorError::None);
+            break;
+        }
+        CHECK(error == ReactorError::None);
+    }
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(sawInterrupted);
+    CHECK(!context.armed.load());
+    CHECK(ring.Close() == ReactorError::None);
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    std::printf("[ OK ] async SQ full EINTR retry\n");
+}
+
+struct WakeRearmFailCtx {
+    bool FailNext = false;
+};
+
+bool HookFailQueuePollAdd(void* raw) noexcept {
+    WakeRearmFailCtx* context = static_cast<WakeRearmFailCtx*>(raw);
+    if (context->FailNext) {
+        context->FailNext = false;
+        return true;
+    }
+    return false;
+}
+
+void TestAsyncWakeRearmFailureKeepsCompletions() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] async wake rearm fault unavailable\n");
+        return;
+    }
+    int fds[2] = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(ring.AsyncIoAvailable());
+    using Completion = IoUringBackend<16>::Completion;
+    char buffer[4] = {};
+    const u64 token = 0x1234u;
+    CHECK(ring.SubmitRecv(static_cast<ReactorFd>(fds[0]), &buffer[0], 1,
+                          token, 0) == ReactorError::None);
+    CHECK(ring.Submit() == ReactorError::None);
+    CHECK(::write(fds[1], "x", 1) == 1);
+    CHECK(ring.Wake() == ReactorError::None);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    WakeRearmFailCtx failCtx;
+    failCtx.FailNext = true;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &failCtx;
+    hooks.FailQueuePollAdd = &HookFailQueuePollAdd;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    Completion out[4];
+    Result<usize> ready =
+        ring.WaitCompletions(ftl::span<Completion>(out, 4), 100);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 1);
+    CHECK(out[0].UserData == token);
+    CHECK(out[0].Result == 1);
+    CHECK(!failCtx.FailNext);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    ready = ring.WaitCompletions(ftl::span<Completion>(out, 4), 0);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 0);
+    CHECK(ring.Wake() == ReactorError::None);
+    const Clock::time_point wakeStart = Clock::now();
+    ready = ring.WaitCompletions(ftl::span<Completion>(out, 4), 1000);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 0);
+    CHECK(ElapsedMs(wakeStart) < 200);
+
+    const u64 token2 = 0x2002u;
+    const u64 token3 = 0x3003u;
+    CHECK(ring.SubmitRecv(static_cast<ReactorFd>(fds[0]), &buffer[1], 1,
+                          token2, 0) == ReactorError::None);
+    CHECK(::write(fds[1], "y", 1) == 1);
+    CHECK(ring.Submit() == ReactorError::None);
+    CHECK(ring.SubmitRecv(static_cast<ReactorFd>(fds[0]), &buffer[2], 1,
+                          token3, 0) == ReactorError::None);
+    EnterEintrCtx eintrCtx;
+    hooks.Context = &eintrCtx;
+    hooks.Enter = &HookEnterEintrOnce;
+    hooks.FailQueuePollAdd = nullptr;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    ready = ring.WaitCompletions(ftl::span<Completion>(out, 4), 0);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 1);
+    CHECK(out[0].UserData == token2);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(!eintrCtx.armed.load());
+    CHECK(::write(fds[1], "z", 1) == 1);
+    ready = ring.WaitCompletions(ftl::span<Completion>(out, 4), 500);
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value == 1);
+    CHECK(out[0].UserData == token3);
+    CHECK(ring.Close() == ReactorError::None);
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    std::printf("[ OK ] async wake rearm/flush fault keeps completions\n");
+}
+
+void TestWaitCompletionWakeRearmFault() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] WaitCompletion wake fault unavailable\n");
+        return;
+    }
+    int fds[2] = {-1, -1};
+    CHECK(::pipe(fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(ring.IsValid());
+    CHECK(!ring.UsingFallback());
+    using Completion = IoUringBackend<16>::Completion;
+    WakeRearmFailCtx failCtx;
+    failCtx.FailNext = true;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &failCtx;
+    hooks.FailQueuePollAdd = &HookFailQueuePollAdd;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    CHECK(ring.Wake() == ReactorError::None);
+    Result<Completion> result = ring.WaitCompletion(100);
+    CHECK(result.error == ReactorError::Interrupted);
+    CHECK(!failCtx.FailNext);
+    reactor_detail::gIoUringTestHooks = nullptr;
+
+    std::thread waker([&ring]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        (void)ring.Wake();
+    });
+    const Clock::time_point wakeStart = Clock::now();
+    const Result<Completion> waited = ring.WaitCompletion(-1);
+    waker.join();
+    CHECK(waited.error == ReactorError::Interrupted);
+    CHECK(ElapsedMs(wakeStart) < 500);
+
+    char byte = 0;
+    CHECK(::write(fds[1], "q", 1) == 1);
+    CHECK(ring.SubmitRead(static_cast<ReactorFd>(fds[0]), &byte, 1,
+                          0x777u) == ReactorError::None);
+    CHECK(ring.Submit() == ReactorError::None);
+    CHECK(ring.SubmitCancel(0xDEADu) == ReactorError::None);
+    EnterEintrCtx eintrCtx;
+    hooks.Context = &eintrCtx;
+    hooks.Enter = &HookEnterEintrOnce;
+    hooks.FailQueuePollAdd = nullptr;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    result = ring.WaitCompletion(100);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(result.error == ReactorError::None);
+    CHECK(result.value.UserData == 0x777u);
+    CHECK(result.value.Result == 1);
+    CHECK(byte == 'q');
+    CHECK(!eintrCtx.armed.load());
+    CHECK(ring.Close() == ReactorError::None);
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    std::printf("[ OK ] WaitCompletion wake rearm/flush fault\n");
+}
+
+void TestReadinessWakeRearmFault() {
+    if (!BestAsyncIoAvailable()) {
+        std::printf("[SKIP] readiness wake fault unavailable\n");
+        return;
+    }
+    int fds[2] = {-1, -1};
+    CHECK(::pipe(fds) == 0);
+    IoUringBackend<16> ring;
+    CHECK(ring.Init() == ReactorError::None);
+    CHECK(ring.IsValid());
+    CHECK(!ring.UsingFallback());
+    Event events[4];
+    CHECK(ring.Add(static_cast<ReactorFd>(fds[0]), Interest::Readable,
+                   ReactorToken(0x42u)) == ReactorError::None);
+    CHECK(::write(fds[1], "r", 1) == 1);
+    CHECK(ring.Wake() == ReactorError::None);
+    WakeRearmFailCtx failCtx;
+    failCtx.FailNext = true;
+    reactor_detail::IoUringTestHooks hooks{};
+    hooks.Context = &failCtx;
+    hooks.FailQueuePollAdd = &HookFailQueuePollAdd;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    Result<ReadyEvents> ready =
+        ring.Wait(ftl::span<Event>(events, 4), 200);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value.Count == 1);
+    CHECK(ready.value[0].Token.UserData == 0x42u);
+    CHECK(HasEvent(ready.value[0].Ready, EventMask::Readable));
+    CHECK(!failCtx.FailNext);
+    char drain = 0;
+    CHECK(::read(fds[0], &drain, 1) == 1);
+
+    std::thread waker([&ring]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        (void)ring.Wake();
+    });
+    Event wakeEvents[4];
+    const Clock::time_point wakeStart = Clock::now();
+    Result<ReadyEvents> wokeReady =
+        ring.Wait(ftl::span<Event>(wakeEvents, 4), -1);
+    waker.join();
+    CHECK(wokeReady.error == ReactorError::None);
+    CHECK(wokeReady.value.Count == 0);
+    CHECK(ElapsedMs(wakeStart) < 500);
+
+    int fds2[2] = {-1, -1};
+    CHECK(::pipe(fds2) == 0);
+    CHECK(::write(fds2[1], "s", 1) == 1);
+    CHECK(ring.Add(static_cast<ReactorFd>(fds2[0]), Interest::Readable,
+                   ReactorToken(0x55u)) == ReactorError::None);
+    CHECK(ring.SubmitCancel(0xDEADu) == ReactorError::None);
+    EnterEintrCtx eintrCtx;
+    hooks.Context = &eintrCtx;
+    hooks.Enter = &HookEnterEintrOnce;
+    hooks.FailQueuePollAdd = nullptr;
+    reactor_detail::gIoUringTestHooks = &hooks;
+    ready = ring.Wait(ftl::span<Event>(events, 4), 200);
+    reactor_detail::gIoUringTestHooks = nullptr;
+    CHECK(ready.error == ReactorError::None);
+    CHECK(ready.value.Count == 1);
+    CHECK(ready.value[0].Token.UserData == 0x55u);
+    CHECK(!eintrCtx.armed.load());
+    CHECK(ring.Close() == ReactorError::None);
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    (void)::close(fds2[0]);
+    (void)::close(fds2[1]);
+    std::printf("[ OK ] readiness Wait wake rearm/flush fault\n");
+}
+#endif
 
 struct LineCtx {
     std::atomic<u64> lines{0};
@@ -1728,6 +2513,19 @@ int main() {
     TestExplicitBackend<EpollBackend>("epoll");
     TestExplicitBackend<PollBackend<1024>>("poll");
     TestExplicitBackend<SelectBackend<1024>>("select");
+    TestCustomBackendWithoutAsyncTraits();
+    TestBackendCapacityClamp();
+    TestDirectSendPhaseTimer();
+    TestAsyncInterruptedRetry();
+    TestAsyncCancelRetryOnStop();
+    TestAsyncBatchCacheInvalidation();
+#if !defined(_WIN32)
+    TestAsyncWaitCompletionsFlush();
+    TestAsyncSubmitEintrOnFullSq();
+    TestAsyncWakeRearmFailureKeepsCompletions();
+    TestWaitCompletionWakeRearmFault();
+    TestReadinessWakeRearmFault();
+#endif
     TestKeepAliveHalfCloseAndPartialConsume();
     TestTimeouts();
     TestBackpressure();

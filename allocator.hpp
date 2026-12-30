@@ -216,8 +216,7 @@ inline Uint32 ClassForSize(Size size) noexcept {
         return kLargeClass;
     }
     const Size index = (size + (kClassStep - 1)) / kClassStep;
-    const Uint32 cls = kSizeClassMap.Values[index];
-    return cls >= kNumClasses ? kLargeClass : cls;
+    return kSizeClassMap.Values[index];
 }
 
 inline Uint32 ClassForAlignedSize(Size size, Size alignment) noexcept {

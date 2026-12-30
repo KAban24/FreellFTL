@@ -28,6 +28,10 @@
 #include <unistd.h>
 #include <vector>
 
+#if defined(BENCH_HAVE_BOOST_ASIO)
+#  include <boost/asio/strand.hpp>
+#endif
+
 namespace {
 
 constexpr char kRequestText[] =
@@ -55,60 +59,92 @@ public:
 
     struct session : std::enable_shared_from_this<session> {
         explicit session(tcp::socket socket)
-            : socket_(std::move(socket)), filled_(0) {}
+            : socket_(std::move(socket)),
+              strand_(boost::asio::make_strand(socket_.get_executor())) {}
 
         void start() { readSome(); }
 
         void readSome() {
             auto self = shared_from_this();
             socket_.async_read_some(
-                boost::asio::buffer(buffer_.data() + filled_,
-                                    buffer_.size() - filled_),
-                [self](const boost::system::error_code& error,
-                       std::size_t received) {
-                    if (error != boost::system::error_code{} || received == 0) {
-                        return;
-                    }
-                    self->filled_ += received;
-                    if (self->hasHeader()) {
-                        self->filled_ = 0;
-                        self->writeResponse();
-                    } else if (self->filled_ >= self->buffer_.size()) {
-                        return;
-                    } else {
+                boost::asio::buffer(in_.data() + filled_,
+                                    in_.size() - filled_),
+                boost::asio::bind_executor(
+                    strand_, [self](const boost::system::error_code& error,
+                                    std::size_t received) {
+                        if (error != boost::system::error_code{} ||
+                            received == 0 || self->closed_) {
+                            return;
+                        }
+                        self->filled_ += received;
+                        self->consume();
+                        if (self->filled_ >= self->in_.size()) {
+                            self->closed_ = true;
+                            boost::system::error_code ignored;
+                            self->socket_.close(ignored);
+                            return;
+                        }
                         self->readSome();
-                    }
-                });
+                    }));
         }
 
-        bool hasHeader() const {
+        void consume() {
+            std::size_t start = 0;
             for (std::size_t i = 0; i + 3 < filled_; ++i) {
-                if (buffer_[i] == '\r' && buffer_[i + 1] == '\n' &&
-                    buffer_[i + 2] == '\r' && buffer_[i + 3] == '\n') {
-                    return true;
+                if (in_[i] == '\r' && in_[i + 1] == '\n' &&
+                    in_[i + 2] == '\r' && in_[i + 3] == '\n') {
+                    const std::size_t end = i + 4;
+                    if (writeInFlight_) {
+                        pending_.append(kResponseText, kResponseLen);
+                    } else {
+                        out_.append(kResponseText, kResponseLen);
+                    }
+                    start = end;
+                    i = end - 1;
                 }
             }
-            return false;
+            if (start > 0) {
+                const std::size_t remain = filled_ - start;
+                if (remain > 0) {
+                    std::memmove(in_.data(), in_.data() + start, remain);
+                }
+                filled_ = remain;
+            }
+            if (!writeInFlight_ && !out_.empty()) {
+                startWrite();
+            }
         }
 
-        void writeResponse() {
+        void startWrite() {
+            writeInFlight_ = true;
             auto self = shared_from_this();
             boost::asio::async_write(
-                socket_,
-                boost::asio::buffer(kResponseText, kResponseLen),
-                [self](const boost::system::error_code& error,
-                       std::size_t written) {
-                    if (error != boost::system::error_code{} ||
-                        written != kResponseLen) {
-                        return;
-                    }
-                    self->readSome();
-                });
+                socket_, boost::asio::buffer(out_),
+                boost::asio::bind_executor(
+                    strand_, [self](const boost::system::error_code& error,
+                                    std::size_t) {
+                        self->writeInFlight_ = false;
+                        if (error != boost::system::error_code{} ||
+                            self->closed_) {
+                            return;
+                        }
+                        self->out_.clear();
+                        if (!self->pending_.empty()) {
+                            self->out_.swap(self->pending_);
+                            self->pending_.clear();
+                            self->startWrite();
+                        }
+                    }));
         }
 
         tcp::socket socket_;
-        std::array<char, 512> buffer_{};
-        std::size_t filled_;
+        boost::asio::strand<boost::asio::any_io_executor> strand_;
+        std::array<char, 4096> in_{};
+        std::size_t filled_ = 0;
+        std::string out_;
+        std::string pending_;
+        bool writeInFlight_ = false;
+        bool closed_ = false;
     };
 
     explicit AsioHttpServer(unsigned workers) : workers_(workers) {}
@@ -182,28 +218,46 @@ private:
 
 using FtlServerBackend = ftl::net::BestReactorBackend;
 struct FtlHttpHandler {
+    static constexpr std::size_t kMaxBatchOut = 8192;
+
     ftl::usize OnData(ftl::net::WorkerContext&, ftl::net::Connection& conn,
                       ftl::net::ByteSpan data) noexcept {
-        ftl::usize headerEnd = 0;
-        for (ftl::usize i = 0; i + 3u < data.Length; ++i) {
-            if (data.Data[i] == '\r' && data.Data[i + 1u] == '\n' &&
-                data.Data[i + 2u] == '\r' && data.Data[i + 3u] == '\n') {
-                headerEnd = i + 4u;
+        char out[kMaxBatchOut];
+        ftl::usize outLen = 0;
+        ftl::usize consumed = 0;
+        ftl::usize pos = 0;
+        while (pos + 3u < data.Length) {
+            ftl::usize headerEnd = 0;
+            for (ftl::usize i = pos; i + 3u < data.Length; ++i) {
+                if (data.Data[i] == '\r' && data.Data[i + 1u] == '\n' &&
+                    data.Data[i + 2u] == '\r' && data.Data[i + 3u] == '\n') {
+                    headerEnd = i + 4u;
+                    break;
+                }
+            }
+            if (headerEnd == 0u) {
                 break;
             }
+            if (outLen + kResponseLen > sizeof(out)) {
+                break;
+            }
+            std::memcpy(out + outLen, kResponseText, kResponseLen);
+            outLen += kResponseLen;
+            consumed = headerEnd;
+            pos = headerEnd;
+            conn.MarkRequestComplete();
         }
-        if (headerEnd == 0u) {
-            return 0;
+        if (outLen > 0) {
+            (void)conn.Send(ftl::net::ByteSpan(out, outLen));
         }
-        conn.MarkRequestComplete();
-        (void)conn.Send(ftl::net::ByteSpan(kResponseText, kResponseLen));
-        return headerEnd;
+        return consumed;
     }
 };
 
 class FtlHttpServer {
 public:
-    explicit FtlHttpServer(unsigned workers) : server_(configFor(workers)) {}
+    FtlHttpServer(unsigned workers, unsigned clients)
+        : server_(configFor(workers, clients)) {}
 
     bool start() {
         const ftl::net::ReactorError error = server_.Start();
@@ -215,7 +269,7 @@ public:
     }
 
     void stop() {
-        if (server_.running() != 0u) {
+        if (server_.IsRunning()) {
             (void)server_.Stop();
         }
     }
@@ -223,25 +277,21 @@ public:
     std::uint16_t port() const { return port_; }
 
 private:
-    static ftl::net::ServerConfig configFor(unsigned workers) {
+    static ftl::net::ServerConfig configFor(unsigned workers,
+                                             unsigned clients) {
+        const std::size_t perWorker =
+            (static_cast<std::size_t>(clients) + workers - 1u) / workers * 2u +
+            256u;
         ftl::net::ServerConfig config;
         config.BindAddress = ftl::net::Address::LoopbackIpv4(0);
         config.Port = 0;
         config.Workers = workers;
         config.Backlog = 512;
-        config.MaxConnectionsPerWorker = 64;
-        config.BufferBlockSize = 512;
-        config.BufferPoolBlocks = 256;
-        config.MaxInputBytes = 512;
-        config.MaxOutputBytes = 2048;
-        config.HeaderTimeoutMs = 0;
-        config.BodyTimeoutMs = 0;
-        config.ReadTimeoutMs = 0;
-        config.WriteTimeoutMs = 0;
-        config.ProcessingTimeoutMs = 0;
-        config.IdleTimeoutMs = 0;
-        config.SlowlorisTimeoutMs = 0;
-        config.KeepAliveMaxRequests = 0;
+        config.MaxConnectionsPerWorker = perWorker;
+        config.BufferBlockSize = 4096;
+        config.BufferPoolBlocks = perWorker * 2u + 64u;
+        config.MaxInputBytes = 4096;
+        config.MaxOutputBytes = 16384;
         config.ReusePort = true;
         config.TcpNoDelay = true;
         config.EnableFrameCodec = false;
@@ -390,7 +440,7 @@ int main(int argc, char** argv) {
 #endif
     const char* backend = "unknown";
     if (std::strcmp(impl, "ftl") == 0) {
-        ftlServer = std::make_unique<FtlHttpServer>(workers);
+        ftlServer = std::make_unique<FtlHttpServer>(workers, clients);
         if (!ftlServer->start()) {
             std::fprintf(stderr, "FTL server start failed\n");
             return 3;

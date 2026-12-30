@@ -28,6 +28,7 @@
 #include "../sys.hpp"
 #include "../limits.hpp"
 #include "reactor.hpp"
+#include "clock.hpp"
 
 #if !defined(_WIN32)
 #  include <fcntl.h>
@@ -70,6 +71,14 @@
 #  include <sys/types.h>
 #  include <sys/socket.h>
 #  include <netinet/in.h>
+#endif
+
+#if !defined(_WIN32) && !defined(FTL_SOCKET_LWIP) && \
+    !defined(__EMSCRIPTEN__) && defined(MSG_NOSIGNAL)
+#  define FTL_NET_HAS_VECTOR_SEND 1
+#  include <sys/uio.h>
+#else
+#  define FTL_NET_HAS_VECTOR_SEND 0
 #endif
 
 #ifndef FTL_SOCKET_HAS_IPV6
@@ -1796,6 +1805,8 @@ struct SocketBackendHooks {
                               i32* outSystem) noexcept = nullptr;
     SocketError (*SetReuseAddress)(NativeSocket handle, bool enabled,
                                    i32* outSystem) noexcept = nullptr;
+    SocketError (*SetExclusiveAddressUse)(NativeSocket handle, bool enabled,
+                                          i32* outSystem) noexcept = nullptr;
     SocketError (*SetBroadcast)(NativeSocket handle, bool enabled,
                                 i32* outSystem) noexcept = nullptr;
     SocketError (*GetSocketError)(NativeSocket handle, i32* outSystem) noexcept = nullptr;
@@ -1856,6 +1867,7 @@ public:
     SocketResult SetNonBlocking(bool enabled) noexcept;
     SocketResult SetNoDelay(bool enabled) noexcept;
     SocketResult SetReuseAddress(bool enabled) noexcept;
+    SocketResult SetExclusiveAddressUse(bool enabled) noexcept;
     SocketResult SetBroadcast(bool enabled) noexcept;
 
     SocketResult GetLocalAddress(Address* out) const noexcept;
@@ -1899,6 +1911,7 @@ public:
     SocketResult OpenIpv4() noexcept;
     SocketResult OpenIpv6() noexcept;
     SocketResult SetReuseAddress(bool enabled) noexcept;
+    SocketResult SetExclusiveAddressUse(bool enabled) noexcept;
     SocketResult SetNonBlocking(bool enabled) noexcept;
     SocketResult Bind(const Address& local, bool reuseAddress = true) noexcept;
     SocketResult Listen(int backlog = 128) noexcept;
@@ -1991,6 +2004,7 @@ public:
     SocketResult Bind(const Address& local, bool reuseAddress = false) noexcept;
     SocketResult Connect(const Address& remote) noexcept;
     SocketResult SetReuseAddress(bool enabled) noexcept;
+    SocketResult SetExclusiveAddressUse(bool enabled) noexcept;
     SocketResult SetBroadcast(bool enabled) noexcept;
     SocketResult SetNonBlocking(bool enabled) noexcept;
     SocketResult LocalAddress(Address* out) const noexcept;
@@ -2098,11 +2112,18 @@ inline ReactorBackendKind DetectBestBackend() noexcept {
 }
 
 inline constexpr usize kHighloadReactorCapacity = 16384;
+#if defined(_WIN32)
+inline constexpr usize kWindowsSelectReactorCapacity = 2047;
+inline constexpr usize kWindowsMaxConnectionsPerWorker =
+    kWindowsSelectReactorCapacity - 1;
+#endif
 
 #if FTL_REACTOR_RAW_LINUX
 using BestReactorBackend = IoUringBackend<kHighloadReactorCapacity>;
 #elif FTL_REACTOR_BSD
 using BestReactorBackend = KqueueBackend;
+#elif defined(_WIN32)
+using BestReactorBackend = SelectBackend<kWindowsSelectReactorCapacity>;
 #else
 using BestReactorBackend = PollBackend<kHighloadReactorCapacity>;
 #endif
@@ -2870,36 +2891,44 @@ private:
     template <typename Handler, typename BackendSpec>
     friend class detail::HighloadWorker;
 
+    // Hot path fields occupy the first two cache lines; cold decoder/address
+    // state stays at the tail. The order is internal and checked below.
+    // Горячие поля занимают первые две линии кэша; холодные — в хвосте.
     detail::WorkerCore* Owner_ = nullptr;
-    u32 Slot_ = 0;
     Socket Socket_;
-    FrameDecoder Decoder_;
-    bool Active_ = false;
-    bool Opened_ = false;
-    bool CloseAfterWrite_ = false;
-    bool CloseNowRequested_ = false;
-    CloseReason PendingReason_ = CloseReason::LocalClose;
-    CloseReason CloseReasonHint_ = CloseReason::LocalClose;
-    u64 Generation_ = 0;
-    Interest CurrentInterest_ = Interest::None;
-    Address Peer_{};
     detail::BufferBlock* Input_ = nullptr;
     usize InputLen_ = 0;
     detail::BufferBlock* OutHead_ = nullptr;
     detail::BufferBlock* OutTail_ = nullptr;
+    usize OutBytes_ = 0;
+    u64 Generation_ = 0;
     detail::BufferBlock* ReservedOut_ = nullptr;
     usize ReservedOutSize_ = 0;
-    usize OutBytes_ = 0;
-    ConnectionPhase Phase_ = ConnectionPhase::Header;
-    u64 PhaseStartMs_ = 0;
-    u64 LastActiveMs_ = 0;
-    u64 RequestWindowStartMs_ = 0;
-    u64 OutputStartMs_ = 0;
     u64 DeadlineMs_ = 0;
+    u64 PhaseStartMs_ = 0;
+    u64 OutputStartMs_ = 0;
+    u32 Slot_ = 0;
     u32 HeapIndex_ = 0xFFFFFFFFu;
     u32 RequestsDone_ = 0;
+    Interest CurrentInterest_ = Interest::None;
+    u8 Active_ : 1;
+    u8 Opened_ : 1;
+    u8 CloseAfterWrite_ : 1;
+    u8 CloseNowRequested_ : 1;
+    u8 AsyncClosing_ : 1;
+    u8 IoPending_ : 4;
+    u8 IoWanted_ : 4;
+    CloseReason PendingReason_ = CloseReason::LocalClose;
+    CloseReason CloseReasonHint_ = CloseReason::LocalClose;
+    ConnectionPhase Phase_ = ConnectionPhase::Header;
+    u64 RequestWindowStartMs_ = 0;
+    FrameDecoder Decoder_;
+    Address Peer_{};
     u64 UserData_ = 0;
 };
+
+static_assert(sizeof(Connection) <= 256,
+              "Connection layout grew past four cache lines");
 
 class WorkerContext {
 public:
@@ -2934,6 +2963,14 @@ public:
         Config_ = config;
         Counters_ = counters;
         WakeProxy_ = wakeProxy;
+        PendingRequests_ = 0;
+        UpdateTimeoutFlags();
+        ftl::time::EnsureFastClock();
+#if FTL_NET_HAS_VECTOR_SEND
+        NativeVectorSend_ = GetBackendKind() == BackendKind::Os;
+#else
+        NativeVectorSend_ = false;
+#endif
         const usize maxConnections = Config_.MaxConnectionsPerWorker;
         if (maxConnections == 0 || maxConnections > 0x7FFFFFFFu) {
             return ReactorError::InvalidArgument;
@@ -2994,14 +3031,122 @@ public:
         FreeCount_ = 0;
         MaxConnections_ = 0;
         TimerCount_ = 0;
+        PendingRequests_ = 0;
     }
 
     static u64 NowNs() noexcept {
-        const ftl::Int64 now = ftl::sys::MonotonicNs();
-        return now > 0 ? static_cast<u64>(now) : 0;
+        return ftl::time::FastNowNs();
     }
     static u64 NowMs() noexcept {
         return NowNs() / static_cast<u64>(1000000);
+    }
+
+    void UpdateTimeoutFlags() noexcept {
+        HasPhaseTimeoutsFlag_ =
+            Config_.HeaderTimeoutMs != 0 || Config_.BodyTimeoutMs != 0 ||
+            Config_.ReadTimeoutMs != 0 || Config_.ProcessingTimeoutMs != 0 ||
+            Config_.IdleTimeoutMs != 0;
+        HasWriteTimeoutFlag_ = Config_.WriteTimeoutMs != 0;
+        HasSlowlorisTimeoutFlag_ = Config_.SlowlorisTimeoutMs != 0;
+        HasTimeoutsFlag_ = HasPhaseTimeoutsFlag_ || HasWriteTimeoutFlag_ ||
+                           HasSlowlorisTimeoutFlag_;
+        KeepAliveLimit_ = Config_.KeepAliveMaxRequests;
+    }
+    bool HasTimeouts() const noexcept { return HasTimeoutsFlag_; }
+    bool HasPhaseTimeouts() const noexcept { return HasPhaseTimeoutsFlag_; }
+    bool HasWriteTimeout() const noexcept { return HasWriteTimeoutFlag_; }
+    bool HasSlowlorisTimeout() const noexcept {
+        return HasSlowlorisTimeoutFlag_;
+    }
+    bool HasKeepAliveLimit() const noexcept { return KeepAliveLimit_ != 0; }
+    u32 KeepAliveLimit() const noexcept { return KeepAliveLimit_; }
+
+    u64 CachedNowMs() noexcept {
+        if (!NowCacheValid_) {
+            NowCacheMs_ = NowMs();
+            NowCacheValid_ = true;
+        }
+        return NowCacheMs_;
+    }
+    void InvalidateNowCache() noexcept { NowCacheValid_ = false; }
+
+    void NoteRequestComplete() noexcept { ++PendingRequests_; }
+    void FlushPendingRequests() noexcept {
+        if (PendingRequests_ == 0) {
+            return;
+        }
+        if (Counters_ != nullptr) {
+            Counters_->Add(Counters_->Requests, PendingRequests_);
+        }
+        PendingRequests_ = 0;
+    }
+
+    SocketIoResult SendSocket(Connection& conn, const void* data,
+                              usize size) noexcept {
+#if FTL_NET_HAS_VECTOR_SEND
+        if (NativeVectorSend_) {
+            if (size == 0) {
+                return SocketIoResult::Success(0);
+            }
+            const usize maxNative =
+                static_cast<usize>(~static_cast<usize>(0) >> 1);
+            const usize length = size > maxNative ? maxNative : size;
+            for (;;) {
+                const isize sent =
+                    ::send(conn.Socket_.Native(), data, length, MSG_NOSIGNAL);
+                if (sent >= 0) {
+                    return SocketIoResult::Success(static_cast<usize>(sent));
+                }
+                const i32 error = ftl::sys::Errno();
+                if (error == ftl::sys::EINTR) {
+                    continue;
+                }
+                if (error == ftl::sys::EAGAIN ||
+                    error == ftl::sys::EWOULDBLOCK) {
+                    return SocketIoResult::Failure(SocketError::WouldBlock,
+                                                   error);
+                }
+                return SocketIoResult::Failure(SocketError::System, error);
+            }
+        }
+#endif
+        return conn.Socket_.Send(data, size);
+    }
+
+    SocketIoResult RecvSocket(Connection& conn, void* data,
+                              usize size) noexcept {
+#if FTL_NET_HAS_VECTOR_SEND
+        if (NativeVectorSend_) {
+            if (size == 0) {
+                return SocketIoResult::Success(0);
+            }
+            const usize maxNative =
+                static_cast<usize>(~static_cast<usize>(0) >> 1);
+            const usize length = size > maxNative ? maxNative : size;
+            for (;;) {
+                const isize received =
+                    ::recv(conn.Socket_.Native(), data, length, 0);
+                if (received > 0) {
+                    return SocketIoResult::Success(
+                        static_cast<usize>(received));
+                }
+                if (received == 0) {
+                    return SocketIoResult::Failure(SocketError::Closed);
+                }
+                const i32 error = ftl::sys::Errno();
+                if (error == ftl::sys::EINTR) {
+                    continue;
+                }
+                if (error == ftl::sys::EAGAIN ||
+                    error == ftl::sys::EWOULDBLOCK) {
+                    return SocketIoResult::Failure(SocketError::WouldBlock,
+                                                   error);
+                }
+                return SocketIoResult::Failure(SocketError::System, error);
+            }
+        }
+#endif
+        return conn.Socket_.Recv(data, size);
     }
 
     Connection& Conn(u32 slot) noexcept { return Conns_[slot]; }
@@ -3009,13 +3154,6 @@ public:
     bool HasConnections() const noexcept { return Conns_ != nullptr; }
     u32 MaxConnections() const noexcept { return MaxConnections_; }
     usize InputLimit() const noexcept { return InputLimit_; }
-    bool HasTimeouts() const noexcept {
-        return Config_.HeaderTimeoutMs != 0 || Config_.BodyTimeoutMs != 0 ||
-               Config_.ReadTimeoutMs != 0 || Config_.WriteTimeoutMs != 0 ||
-               Config_.ProcessingTimeoutMs != 0 ||
-               Config_.IdleTimeoutMs != 0 ||
-               Config_.SlowlorisTimeoutMs != 0;
-    }
 
     u32 TakeFreeSlot() noexcept {
         if (FreeCount_ != 0) {
@@ -3100,6 +3238,7 @@ public:
     }
 
     bool QueueOutput(Connection& conn, const u8* data, usize size) noexcept {
+        FlushPendingRequests();
         if (!conn.Active_) {
             return false;
         }
@@ -3115,6 +3254,40 @@ public:
         }
         const bool wasEmpty = conn.OutBytes_ == 0;
         usize offset = 0;
+#if FTL_NET_HAS_VECTOR_SEND
+        // Empty output queue: send synchronously to skip pool copy and a
+        // second dispatch; partial writes fall through to the queue path.
+        if (NativeVectorSend_ && wasEmpty && conn.OutHead_ == nullptr &&
+            conn.OutTail_ == nullptr && conn.ReservedOut_ == nullptr &&
+            !conn.CloseNowRequested_) {
+            const SocketIoResult sent = SendSocket(conn, data, size);
+            if (sent.Bytes > 0) {
+                offset = sent.Bytes;
+                AccountSent(conn, sent.Bytes);
+                if (offset >= size && sent.Error == SocketError::None) {
+                    if (HasTimeouts()) {
+                        InvalidateNowCache();
+                        const u64 now = CachedNowMs();
+                        if (HasPhaseTimeouts()) {
+                            conn.PhaseStartMs_ = now;
+                        }
+                        RefreshDeadline(conn, now);
+                    }
+                    return true;
+                }
+                if (sent.Error != SocketError::None &&
+                    sent.Error != SocketError::WouldBlock) {
+                    conn.CloseNowRequested_ = true;
+                    conn.PendingReason_ = CloseReason::Error;
+                    return true;
+                }
+            } else if (sent.Error != SocketError::WouldBlock) {
+                conn.CloseNowRequested_ = true;
+                conn.PendingReason_ = CloseReason::Error;
+                return true;
+            }
+        }
+#endif
         while (offset < size) {
             BufferBlock* tail = conn.OutTail_;
             if (tail == nullptr || tail->Length >= tail->Capacity) {
@@ -3141,14 +3314,15 @@ public:
             conn.OutBytes_ += chunk;
             offset += chunk;
         }
-        if (wasEmpty && conn.OutputStartMs_ == 0) {
-            conn.OutputStartMs_ = NowMs();
+        if (wasEmpty && conn.OutputStartMs_ == 0 && HasWriteTimeout()) {
+            conn.OutputStartMs_ = CachedNowMs();
         }
         return true;
     }
 
     bool QueueFrame(Connection& conn, u16 type, u8 flags,
                     ByteSpan payload) noexcept {
+        FlushPendingRequests();
         if (!conn.Active_) {
             return false;
         }
@@ -3204,13 +3378,14 @@ public:
         }
         tail->Length += total;
         conn.OutBytes_ += total;
-        if (wasEmpty) {
-            conn.OutputStartMs_ = NowMs();
+        if (wasEmpty && HasWriteTimeout()) {
+            conn.OutputStartMs_ = CachedNowMs();
         }
         return true;
     }
 
     MutableByteSpan AcquireOutput(Connection& conn, usize length) noexcept {
+        FlushPendingRequests();
         if (!conn.Active_ || conn.ReservedOut_ != nullptr || length == 0 ||
             length > Pool_.BlockSize()) {
             return MutableByteSpan();
@@ -3234,6 +3409,7 @@ public:
     }
 
     bool CommitOutput(Connection& conn, usize usedBytes) noexcept {
+        FlushPendingRequests();
         if (!conn.Active_) {
             return false;
         }
@@ -3264,49 +3440,133 @@ public:
         }
         conn.OutTail_ = block;
         conn.OutBytes_ += usedBytes;
-        if (wasEmpty) {
-            conn.OutputStartMs_ = NowMs();
+        if (wasEmpty && HasWriteTimeout()) {
+            conn.OutputStartMs_ = CachedNowMs();
         }
         return true;
     }
+
+    void DropOutHeadBlock(Connection& conn) noexcept {
+        BufferBlock* block = conn.OutHead_;
+        if (block == nullptr) {
+            return;
+        }
+        BufferBlock* next = block->Next;
+        conn.OutHead_ = next;
+        if (next == nullptr) {
+            conn.OutTail_ = nullptr;
+        }
+        block->Next = nullptr;
+        Pool_.ReleaseBlock(block);
+    }
+
+    void AccountSent(Connection& conn, usize bytes) noexcept {
+        if (conn.OutBytes_ >= bytes) {
+            conn.OutBytes_ -= bytes;
+        } else {
+            conn.OutBytes_ = 0;
+        }
+        Counters_->Written(bytes);
+    }
+
+#if FTL_NET_HAS_VECTOR_SEND
+    FlushResult FlushVectorOutput(Connection& conn) noexcept {
+        static constexpr usize kMaxVectorBlocks = 16;
+        struct iovec vectors[kMaxVectorBlocks];
+        usize count = 0;
+        usize total = 0;
+        const usize maxBytes =
+            static_cast<usize>(~static_cast<usize>(0) >> 1);
+        for (BufferBlock* block = conn.OutHead_;
+             block != nullptr && count < kMaxVectorBlocks;
+             block = block->Next) {
+            if (block->Offset >= block->Length) {
+                continue;
+            }
+            const usize chunk = block->Length - block->Offset;
+            if (total > maxBytes - chunk) {
+                break;
+            }
+            vectors[count].iov_base = block->Data + block->Offset;
+            vectors[count].iov_len = chunk;
+            total += chunk;
+            ++count;
+        }
+        if (count == 0) {
+            return FlushResult::Flushed;
+        }
+        msghdr message{};
+        message.msg_iov = vectors;
+        message.msg_iovlen = count;
+        isize sent = 0;
+        for (;;) {
+            sent = ::sendmsg(conn.Socket_.Native(), &message, MSG_NOSIGNAL);
+            if (sent >= 0) {
+                break;
+            }
+            const i32 error = ftl::sys::Errno();
+            if (error == ftl::sys::EINTR) {
+                continue;
+            }
+            if (error == ftl::sys::EAGAIN ||
+                error == ftl::sys::EWOULDBLOCK) {
+                return FlushResult::Pending;
+            }
+            return FlushResult::Failed;
+        }
+        if (sent <= 0) {
+            return FlushResult::Failed;
+        }
+        const usize sentBytes = static_cast<usize>(sent);
+        usize remaining = sentBytes;
+        while (remaining > 0 && conn.OutHead_ != nullptr) {
+            BufferBlock* head = conn.OutHead_;
+            if (head->Offset >= head->Length) {
+                DropOutHeadBlock(conn);
+                continue;
+            }
+            const usize available = head->Length - head->Offset;
+            const usize take = remaining < available ? remaining : available;
+            head->Offset += take;
+            remaining -= take;
+            if (head->Offset >= head->Length) {
+                DropOutHeadBlock(conn);
+            }
+        }
+        AccountSent(conn, sentBytes);
+        return FlushResult::Flushed;
+    }
+#endif
 
     FlushResult FlushOutput(Connection& conn) noexcept {
         while (conn.OutHead_ != nullptr) {
             BufferBlock* block = conn.OutHead_;
             if (block->Offset >= block->Length) {
-                BufferBlock* next = block->Next;
-                conn.OutHead_ = next;
-                if (next == nullptr) {
-                    conn.OutTail_ = nullptr;
-                }
-                block->Next = nullptr;
-                Pool_.ReleaseBlock(block);
+                DropOutHeadBlock(conn);
                 continue;
             }
+#if FTL_NET_HAS_VECTOR_SEND
+            if (NativeVectorSend_ && block->Next != nullptr &&
+                block->Next->Offset < block->Next->Length) {
+                const FlushResult vectorResult = FlushVectorOutput(conn);
+                if (vectorResult != FlushResult::Flushed) {
+                    return vectorResult;
+                }
+                continue;
+            }
+#endif
             const usize remaining = block->Length - block->Offset;
             const SocketIoResult result =
-                conn.Socket_.Send(block->Data + block->Offset, remaining);
+                SendSocket(conn, block->Data + block->Offset, remaining);
             if (result.Bytes > 0) {
                 block->Offset += result.Bytes;
-                if (conn.OutBytes_ >= result.Bytes) {
-                    conn.OutBytes_ -= result.Bytes;
-                } else {
-                    conn.OutBytes_ = 0;
-                }
-                Counters_->Written(result.Bytes);
-                conn.LastActiveMs_ = NowMs();
+                AccountSent(conn, result.Bytes);
                 if (result.Error == SocketError::WouldBlock) {
                     return FlushResult::Pending;
                 }
                 if (result.Error == SocketError::None) {
                     if (block->Offset >= block->Length) {
-                        BufferBlock* next = block->Next;
-                        conn.OutHead_ = next;
-                        if (next == nullptr) {
-                            conn.OutTail_ = nullptr;
-                        }
-                        block->Next = nullptr;
-                        Pool_.ReleaseBlock(block);
+                        DropOutHeadBlock(conn);
                     }
                     continue;
                 }
@@ -3452,6 +3712,12 @@ public:
     u32 MaxConnections_ = 0;
     usize InputLimit_ = 0;
     bool ListenerOpen_ = false;
+    bool HasTimeoutsFlag_ = false;
+    bool HasPhaseTimeoutsFlag_ = false;
+    bool HasWriteTimeoutFlag_ = false;
+    bool HasSlowlorisTimeoutFlag_ = false;
+    bool NativeVectorSend_ = false;
+    u32 KeepAliveLimit_ = 0;
     BufferPool Pool_{};
     Connection* Conns_ = nullptr;
     void* ConnsRaw_ = nullptr;
@@ -3463,6 +3729,10 @@ private:
         u64 DeadlineMs = 0;
         u32 Slot = 0;
     };
+
+    u64 NowCacheMs_ = 0;
+    u64 PendingRequests_ = 0;
+    bool NowCacheValid_ = false;
 
     u32 SiftUp(u32 index) noexcept {
         const TimerNode node = TimerHeap_[index];
@@ -3621,8 +3891,8 @@ inline void Connection::CloseNow(CloseReason reason) noexcept {
 
 inline void Connection::SetPhase(ConnectionPhase phase) noexcept {
     Phase_ = phase;
-    if (Owner_ != nullptr) {
-        PhaseStartMs_ = detail::WorkerCore::NowMs();
+    if (Owner_ != nullptr && Owner_->HasPhaseTimeouts()) {
+        PhaseStartMs_ = Owner_->CachedNowMs();
     }
 }
 
@@ -3630,15 +3900,15 @@ inline void Connection::MarkRequestComplete() noexcept {
     if (Owner_ == nullptr) {
         return;
     }
-    if (Owner_->Counters_ != nullptr) {
-        Owner_->Counters_->RequestOne();
+    Owner_->NoteRequestComplete();
+    if (Owner_->HasSlowlorisTimeout()) {
+        RequestWindowStartMs_ = Owner_->CachedNowMs();
     }
-    ++RequestsDone_;
-    RequestWindowStartMs_ = detail::WorkerCore::NowMs();
-    const ServerConfig& config = Owner_->Config_;
-    if (config.KeepAliveMaxRequests != 0 &&
-        RequestsDone_ >= config.KeepAliveMaxRequests) {
-        CloseAfterWrite_ = true;
+    if (Owner_->HasKeepAliveLimit()) {
+        ++RequestsDone_;
+        if (RequestsDone_ >= Owner_->KeepAliveLimit()) {
+            CloseAfterWrite_ = true;
+        }
     }
 }
 
@@ -3675,11 +3945,65 @@ inline ReactorError WorkerContext::Wake() const noexcept {
 // ---------------------------------------------------------------------------
 namespace detail {
 
+template <typename B, typename = void>
+struct AsyncBackendTraits {
+    static constexpr bool kEnabled = false;
+};
+
+template <typename B>
+struct AsyncBackendTraits<B, ftl::VoidT<decltype(B::kAsyncIo)>> {
+    static constexpr bool kEnabled = static_cast<bool>(B::kAsyncIo);
+};
+
+template <typename B, typename = void>
+struct ReactorBackendCapacity {
+    static constexpr bool kLimited = false;
+    static constexpr usize kCapacity = 0;
+};
+
+template <typename B>
+struct ReactorBackendCapacity<B,
+                              ftl::VoidT<decltype(B::CapacityValue())>> {
+    static constexpr bool kLimited = true;
+    static constexpr usize kCapacity =
+        static_cast<usize>(B::CapacityValue());
+};
+
+enum class AsyncIoKind : u8 {
+    Accept = 1,
+    Recv = 2,
+    Send = 3
+};
+
+inline constexpr u8 kIoPendingRecv = 1u;
+inline constexpr u8 kIoPendingSend = 2u;
+
+inline constexpr u64 MakeAsyncIoUserData(AsyncIoKind kind, u32 id,
+                                         u32 generation) noexcept {
+    return (static_cast<u64>(kind) << 60) |
+           (static_cast<u64>(generation & 0xFFFFFFFFu) << 28) |
+           static_cast<u64>((id + 1u) & 0x0FFFFFFFu);
+}
+
+inline constexpr u8 AsyncIoKindFromUserData(u64 userData) noexcept {
+    return static_cast<u8>((userData >> 60) & 0xFu);
+}
+
+inline constexpr u32 AsyncIoIdFromUserData(u64 userData) noexcept {
+    const u32 raw = static_cast<u32>(userData & 0x0FFFFFFFu);
+    return raw == 0 ? 0xFFFFFFFFu : raw - 1u;
+}
+
+inline constexpr u32 AsyncIoGenerationFromUserData(u64 userData) noexcept {
+    return static_cast<u32>((userData >> 28) & 0xFFFFFFFFu);
+}
+
 template <typename Handler, typename Backend>
 class HighloadWorker {
 public:
     using ReactorType = Reactor<Backend>;
     static constexpr usize kEventBatch = 512;
+    static constexpr usize kAsyncAcceptSlots = 32;
 
     HighloadWorker(const ftl::Atomic<u32>* stopFlag, StartCoordinator* coord,
                    const ServerConfig* config, u32 workerId,
@@ -3692,7 +4016,22 @@ public:
         if (WakeProxy_ != nullptr) {
             WakeProxy_->Disable();
         }
-        CloseAllConnections(CloseReason::ServerStop);
+        bool asyncShutdown = false;
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            if (AsyncMode_) {
+                asyncShutdown = true;
+                AsyncShuttingDown_ = true;
+                if (Listener_.IsOpen()) {
+                    (void)Listener_.Shutdown(ShutdownMode::Both);
+                }
+                CancelAsyncAccepts();
+                CloseAllConnections(CloseReason::ServerStop);
+                DrainAsyncShutdown();
+            }
+        }
+        if (!asyncShutdown) {
+            CloseAllConnections(CloseReason::ServerStop);
+        }
         if (HandlerStarted_) {
             if constexpr (requires { Handler_.OnWorkerStop(Context_); }) {
                 Handler_.OnWorkerStop(Context_);
@@ -3701,7 +4040,10 @@ public:
         }
         if (Core_.ListenerOpen_) {
             if (Listener_.IsOpen()) {
-                (void)Reactor_.Remove(static_cast<ReactorFd>(Listener_.Native()));
+                if (!asyncShutdown) {
+                    (void)Reactor_.Remove(
+                        static_cast<ReactorFd>(Listener_.Native()));
+                }
                 (void)Listener_.Close();
             }
             Core_.ListenerOpen_ = false;
@@ -3728,9 +4070,29 @@ public:
         if (storageError != ReactorError::None) {
             return storageError;
         }
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            bool asyncAvailable = false;
+            if constexpr (requires(Backend& backend) {
+                              backend.AsyncIoAvailable();
+                          }) {
+                asyncAvailable =
+                    Reactor_.GetBackend().AsyncIoAvailable();
+            }
+            if (asyncAvailable) {
+                AsyncMode_ = true;
+            }
+        }
+        if (AsyncMode_) {
+            Core_.NativeVectorSend_ = false;
+        }
         const ReactorError listenerError = OpenListener();
         if (listenerError != ReactorError::None) {
             return listenerError;
+        }
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            if (AsyncMode_) {
+                RefillAsyncAccepts();
+            }
         }
         const char* activeBackendName = Backend::Name();
         bool usingFallback = false;
@@ -3758,7 +4120,14 @@ public:
     }
 
     void Run() noexcept {
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            if (AsyncMode_) {
+                RunAsync();
+                return;
+            }
+        }
         while (!StopRequested()) {
+            Core_.InvalidateNowCache();
             ExpireTimers();
             if (StopRequested()) {
                 break;
@@ -3785,7 +4154,9 @@ public:
                 break;
             }
             for (usize i = 0; i < ready.value.Count; ++i) {
-                if (!HandleEvent(ready.value.Buffer[i])) {
+                const bool keepGoing = HandleEvent(ready.value.Buffer[i]);
+                Core_.FlushPendingRequests();
+                if (!keepGoing) {
                     break;
                 }
                 if (StopRequested()) {
@@ -3793,6 +4164,7 @@ public:
                 }
             }
         }
+        Core_.FlushPendingRequests();
     }
 
 private:
@@ -3836,10 +4208,17 @@ private:
                 }
             }
         }
+#if defined(_WIN32)
+        result = listener.SetExclusiveAddressUse(true);
+        if (!result.Ok() && result.Error != SocketError::NotSupported) {
+            return detail::FromSocketError(result.Error);
+        }
+#else
         result = listener.SetReuseAddress(true);
         if (!result.Ok()) {
             return detail::FromSocketError(result.Error);
         }
+#endif
         result = listener.Bind(bindAddress);
         if (!result.Ok()) {
             return detail::FromSocketError(result.Error);
@@ -3867,6 +4246,13 @@ private:
             Coord_->PortResolved = true;
             Coord_->Cv.notify_all();
         }
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            if (AsyncMode_) {
+                Listener_ = static_cast<Socket&&>(listener);
+                Core_.ListenerOpen_ = true;
+                return ReactorError::None;
+            }
+        }
         const ReactorError addError =
             Reactor_.Add(static_cast<ReactorFd>(listener.Native()), Interest::Readable,
                         ReactorToken(0));
@@ -3881,7 +4267,7 @@ private:
     void ExpireTimers() noexcept {
         u64 deadline = 0;
         while (Core_.PeekTimer(&deadline)) {
-            const u64 now = WorkerCore::NowMs();
+            const u64 now = Core_.CachedNowMs();
             if (deadline > now) {
                 break;
             }
@@ -3908,7 +4294,7 @@ private:
         if (!Core_.PeekTimer(&deadline)) {
             return -1;
         }
-        const u64 now = WorkerCore::NowMs();
+        const u64 now = Core_.CachedNowMs();
         if (deadline <= now) {
             return 0;
         }
@@ -3931,8 +4317,9 @@ private:
     }
 
     void ResetPhaseTimerForOutputDrain(Connection& conn, u64 now) noexcept {
-        conn.PhaseStartMs_ = now;
-        conn.LastActiveMs_ = now;
+        if (Core_.HasPhaseTimeouts()) {
+            conn.PhaseStartMs_ = now;
+        }
     }
 
     bool FlushConnection(u32 slot) noexcept {
@@ -3945,11 +4332,13 @@ private:
         }
         if (status == FlushResult::Pending) {
             SetInterest(conn, Interest::Writable);
-            Core_.RefreshDeadline(conn, WorkerCore::NowMs());
+            if (Core_.HasTimeouts()) {
+                Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+            }
             return true;
         }
-        if (hadOutput) {
-            ResetPhaseTimerForOutputDrain(conn, WorkerCore::NowMs());
+        if (hadOutput && Core_.HasTimeouts()) {
+            ResetPhaseTimerForOutputDrain(conn, Core_.CachedNowMs());
         }
         if (conn.CloseNowRequested_) {
             CloseConnection(slot, conn.PendingReason_);
@@ -3960,7 +4349,9 @@ private:
             return false;
         }
         SetInterest(conn, Interest::Readable);
-        Core_.RefreshDeadline(conn, WorkerCore::NowMs());
+        if (Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
         return true;
     }
 
@@ -3973,6 +4364,7 @@ private:
     }
 
     bool HandleEvent(const Event& event) noexcept {
+        Core_.InvalidateNowCache();
         const u64 token = event.Token.UserData;
         if (token == 0) {
             if (HasEvent(event.Ready, EventMask::Error) ||
@@ -4081,10 +4473,17 @@ private:
             conn.ReservedOutSize_ = 0;
             conn.OutBytes_ = 0;
             conn.Phase_ = ConnectionPhase::Header;
-            const u64 now = WorkerCore::NowMs();
-            conn.PhaseStartMs_ = now;
-            conn.LastActiveMs_ = now;
-            conn.RequestWindowStartMs_ = now;
+            conn.PhaseStartMs_ = 0;
+            conn.RequestWindowStartMs_ = 0;
+            if (Core_.HasTimeouts()) {
+                const u64 now = Core_.CachedNowMs();
+                if (Core_.HasPhaseTimeouts()) {
+                    conn.PhaseStartMs_ = now;
+                }
+                if (Core_.HasSlowlorisTimeout()) {
+                    conn.RequestWindowStartMs_ = now;
+                }
+            }
             conn.OutputStartMs_ = 0;
             conn.DeadlineMs_ = 0;
             conn.HeapIndex_ = WorkerCore::kNoTimer;
@@ -4138,7 +4537,9 @@ private:
                 continue;
             }
             SetInterest(conn, Interest::Readable);
-            Core_.RefreshDeadline(conn, WorkerCore::NowMs());
+            if (Core_.HasTimeouts()) {
+                Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+            }
         }
     }
 
@@ -4201,7 +4602,7 @@ private:
                     break;
                 }
                 const SocketIoResult received =
-                    conn.Socket_.Recv(conn.Input_->Data + conn.InputLen_, room);
+                    Core_.RecvSocket(conn, conn.Input_->Data + conn.InputLen_, room);
                 if (received.Error == SocketError::WouldBlock) {
                     break;
                 }
@@ -4221,11 +4622,9 @@ private:
                 }
                 conn.InputLen_ += received.Bytes;
                 Counters_->Read(received.Bytes);
-                conn.LastActiveMs_ = WorkerCore::NowMs();
-                if (conn.InputLen_ < limit) {
-                    continue;
+                if (conn.InputLen_ >= limit) {
+                    inputFull = true;
                 }
-                inputFull = true;
                 break;
             }
             if (readError) {
@@ -4305,7 +4704,9 @@ private:
             }
         }
         SetInterest(conn, Interest::Readable);
-        Core_.RefreshDeadline(conn, WorkerCore::NowMs());
+        if (Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
     }
 
     void HandleFrameReadable(u32 slot) noexcept {
@@ -4328,7 +4729,7 @@ private:
                 return;
             }
             const SocketIoResult received =
-                conn.Socket_.Recv(writable.Data, writable.Length);
+                Core_.RecvSocket(conn, writable.Data, writable.Length);
             if (received.Error == SocketError::WouldBlock) {
                 break;
             }
@@ -4351,7 +4752,6 @@ private:
                 return;
             }
             Counters_->Read(received.Bytes);
-            conn.LastActiveMs_ = WorkerCore::NowMs();
             for (;;) {
                 FrameView view{};
                 NetError frameError = NetError::NeedMoreData;
@@ -4390,6 +4790,7 @@ private:
                     return;
                 }
             }
+            break;
         }
         if (!conn.Active_) {
             return;
@@ -4421,21 +4822,30 @@ private:
             }
         }
         SetInterest(conn, Interest::Readable);
-        Core_.RefreshDeadline(conn, WorkerCore::NowMs());
+        if (Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
     }
 
-    void CloseConnection(u32 slot, CloseReason reason) noexcept {
+    void FinishCloseConnection(u32 slot, CloseReason reason) noexcept {
         Connection& conn = Core_.Conn(slot);
         if (!conn.Active_) {
             return;
         }
         conn.Active_ = false;
         if (conn.Socket_.IsOpen()) {
-            (void)Reactor_.Remove(static_cast<ReactorFd>(conn.Socket_.Native()));
+            if (!AsyncMode_) {
+                (void)Reactor_.Remove(
+                    static_cast<ReactorFd>(conn.Socket_.Native()));
+            }
             (void)conn.Socket_.Close();
         }
         Core_.RemoveTimer(conn);
         Core_.ReleaseConnectionBuffers(conn);
+        conn.IoPending_ = 0;
+        conn.IoWanted_ = 0;
+        conn.AsyncClosing_ = false;
+        Core_.FlushPendingRequests();
         Counters_->ClosedOne();
         if (IsTimeoutCloseReason(reason)) {
             Counters_->TimeoutOne();
@@ -4456,6 +4866,711 @@ private:
         conn.OutHead_ = nullptr;
         conn.OutTail_ = nullptr;
         Core_.FreeConnectionSlot(slot);
+    }
+
+    void CloseConnection(u32 slot, CloseReason reason) noexcept {
+        Connection& conn = Core_.Conn(slot);
+        if (!conn.Active_) {
+            return;
+        }
+        if constexpr (AsyncBackendTraits<Backend>::kEnabled) {
+            if (AsyncMode_) {
+                if (conn.AsyncClosing_) {
+                    return;
+                }
+                conn.IoWanted_ = 0;
+                if (conn.IoPending_ == 0) {
+                    FinishCloseConnection(slot, reason);
+                    return;
+                }
+                conn.AsyncClosing_ = true;
+                conn.PendingReason_ = reason;
+                conn.CloseAfterWrite_ = false;
+                conn.CloseNowRequested_ = false;
+                Core_.RemoveTimer(conn);
+                const u32 generation =
+                    static_cast<u32>(conn.Generation_ & 0xFFFFFFFFu);
+                if ((conn.IoPending_ & kIoPendingRecv) != 0) {
+                    (void)Reactor_.GetBackend().SubmitCancel(
+                        MakeAsyncIoUserData(AsyncIoKind::Recv, slot,
+                                            generation));
+                }
+                if ((conn.IoPending_ & kIoPendingSend) != 0) {
+                    (void)Reactor_.GetBackend().SubmitCancel(
+                        MakeAsyncIoUserData(AsyncIoKind::Send, slot,
+                                            generation));
+                }
+                (void)conn.Socket_.Shutdown(ShutdownMode::Both);
+                return;
+            }
+        }
+        FinishCloseConnection(slot, reason);
+    }
+
+    struct AsyncAcceptSlot {
+        sockaddr_storage Address{};
+        SocketLength Length = 0;
+        u32 Generation = 0;
+        bool Active = false;
+        bool CancelQueued = false;
+    };
+
+    template <typename Completion>
+    void HandleAsyncCompletion(const Completion& cqe) noexcept {
+        const u8 kind = AsyncIoKindFromUserData(cqe.UserData);
+        if (kind == static_cast<u8>(AsyncIoKind::Accept)) {
+            HandleAsyncAcceptComplete(cqe);
+        } else if (kind == static_cast<u8>(AsyncIoKind::Recv)) {
+            HandleAsyncRecvComplete(cqe);
+        } else if (kind == static_cast<u8>(AsyncIoKind::Send)) {
+            HandleAsyncSendComplete(cqe);
+        }
+    }
+
+    void RefillAsyncAccepts() noexcept {
+        if (AsyncShuttingDown_ || !Listener_.IsOpen()) {
+            return;
+        }
+        for (usize i = 0; i < kAsyncAcceptSlots; ++i) {
+            AsyncAcceptSlot& slot = AsyncAcceptSlots_[i];
+            if (slot.Active) {
+                continue;
+            }
+            u32 generation = ++AcceptGeneration_;
+            if (generation == 0) {
+                generation = ++AcceptGeneration_;
+            }
+            slot.Generation = generation;
+            slot.CancelQueued = false;
+            slot.Length = static_cast<SocketLength>(sizeof(slot.Address));
+            slot.Active = true;
+            const u64 token = MakeAsyncIoUserData(
+                AsyncIoKind::Accept, static_cast<u32>(i), generation);
+            const ReactorError error =
+                Reactor_.GetBackend().SubmitAccept(
+                    static_cast<ReactorFd>(Listener_.Native()),
+                    &slot.Address, &slot.Length, 0, token);
+            if (error == ReactorError::None) {
+                continue;
+            }
+            slot.Active = false;
+            if (error == ReactorError::Busy ||
+                error == ReactorError::WouldBlock ||
+                error == ReactorError::Interrupted) {
+                break;
+            }
+            if (error == ReactorError::NotSupported ||
+                error == ReactorError::InvalidArgument) {
+                ListenerFailed_ = true;
+            }
+            break;
+        }
+    }
+
+    void CancelAsyncAccepts() noexcept {
+        for (usize i = 0; i < kAsyncAcceptSlots; ++i) {
+            AsyncAcceptSlot& slot = AsyncAcceptSlots_[i];
+            if (!slot.Active || slot.CancelQueued) {
+                continue;
+            }
+            const ReactorError error =
+                Reactor_.GetBackend().SubmitCancel(
+                    MakeAsyncIoUserData(AsyncIoKind::Accept,
+                                        static_cast<u32>(i),
+                                        slot.Generation));
+            if (error == ReactorError::None) {
+                slot.CancelQueued = true;
+                continue;
+            }
+            if (error == ReactorError::Busy ||
+                error == ReactorError::WouldBlock ||
+                error == ReactorError::Interrupted) {
+                continue;
+            }
+            // The cancellation SQE cannot be queued: force pending accepts
+            // to complete by shutting the listening socket down.
+            if (Listener_.IsOpen()) {
+                (void)Listener_.Shutdown(ShutdownMode::Both);
+            }
+        }
+    }
+
+    void MaybeSubmitRecv(u32 slot) noexcept {
+        Connection& conn = Core_.Conn(slot);
+        if (!conn.Active_ || conn.AsyncClosing_ || conn.CloseNowRequested_ ||
+            conn.CloseAfterWrite_) {
+            return;
+        }
+        if ((conn.IoPending_ & kIoPendingRecv) != 0) {
+            return;
+        }
+        if (conn.OutBytes_ != 0) {
+            return;
+        }
+        void* buffer = nullptr;
+        u32 length = 0;
+        if (Core_.Config_.EnableFrameCodec) {
+            const MutableByteSpan writable = conn.Decoder_.WritableSpan();
+            if (writable.Data == nullptr || writable.Length == 0) {
+                CloseConnection(slot, CloseReason::InputOverflow);
+                return;
+            }
+            buffer = writable.Data;
+            length = writable.Length > 0xFFFFFFFFu
+                         ? 0xFFFFFFFFu
+                         : static_cast<u32>(writable.Length);
+        } else {
+            const usize limit = Core_.InputLimit();
+            if (conn.InputLen_ >= limit) {
+                CloseConnection(slot, CloseReason::InputOverflow);
+                return;
+            }
+            const usize room = limit - conn.InputLen_;
+            buffer = conn.Input_->Data + conn.InputLen_;
+            length = room > 0xFFFFFFFFu
+                         ? 0xFFFFFFFFu
+                         : static_cast<u32>(room);
+        }
+        const u32 generation =
+            static_cast<u32>(conn.Generation_ & 0xFFFFFFFFu);
+        const ReactorError error =
+            Reactor_.GetBackend().SubmitRecv(
+                static_cast<ReactorFd>(conn.Socket_.Native()), buffer,
+                length,
+                MakeAsyncIoUserData(AsyncIoKind::Recv, slot, generation),
+                0);
+        if (error == ReactorError::None) {
+            conn.IoPending_ |= kIoPendingRecv;
+            conn.IoWanted_ &= static_cast<u8>(~kIoPendingRecv);
+        } else if (error == ReactorError::Busy ||
+                   error == ReactorError::WouldBlock ||
+                   error == ReactorError::Interrupted) {
+            conn.IoWanted_ |= kIoPendingRecv;
+            AsyncRetryWanted_ = true;
+        } else {
+            CloseConnection(slot, CloseReason::Error);
+        }
+    }
+
+    void MaybeSubmitSend(u32 slot) noexcept {
+        Connection& conn = Core_.Conn(slot);
+        if (!conn.Active_ || conn.AsyncClosing_) {
+            return;
+        }
+        if ((conn.IoPending_ & kIoPendingSend) != 0) {
+            return;
+        }
+        while (conn.OutHead_ != nullptr &&
+               conn.OutHead_->Offset >= conn.OutHead_->Length) {
+            Core_.DropOutHeadBlock(conn);
+        }
+        if (conn.OutHead_ == nullptr || conn.OutBytes_ == 0) {
+            return;
+        }
+        BufferBlock* block = conn.OutHead_;
+        const usize remaining = block->Length - block->Offset;
+        const u32 length = remaining > 0xFFFFFFFFu
+                               ? 0xFFFFFFFFu
+                               : static_cast<u32>(remaining);
+        const u32 generation =
+            static_cast<u32>(conn.Generation_ & 0xFFFFFFFFu);
+        const ReactorError error =
+            Reactor_.GetBackend().SubmitSend(
+                static_cast<ReactorFd>(conn.Socket_.Native()),
+                block->Data + block->Offset, length, 0,
+                MakeAsyncIoUserData(AsyncIoKind::Send, slot, generation));
+        if (error == ReactorError::None) {
+            conn.IoPending_ |= kIoPendingSend;
+            conn.IoWanted_ &= static_cast<u8>(~kIoPendingSend);
+        } else if (error == ReactorError::Busy ||
+                   error == ReactorError::WouldBlock ||
+                   error == ReactorError::Interrupted) {
+            conn.IoWanted_ |= kIoPendingSend;
+            AsyncRetryWanted_ = true;
+        } else {
+            CloseConnection(slot, CloseReason::Error);
+        }
+    }
+
+    void RetryAsyncWanted() noexcept {
+        if (!AsyncRetryWanted_) {
+            return;
+        }
+        AsyncRetryWanted_ = false;
+        for (u32 slot = 0; slot < Core_.MaxConnections(); ++slot) {
+            Connection& conn = Core_.Conn(slot);
+            if (!conn.Active_ || conn.AsyncClosing_ || conn.IoWanted_ == 0) {
+                continue;
+            }
+            const u8 wanted = conn.IoWanted_;
+            conn.IoWanted_ = 0;
+            if ((wanted & kIoPendingRecv) != 0) {
+                MaybeSubmitRecv(slot);
+            }
+            if (conn.Active_ && (wanted & kIoPendingSend) != 0) {
+                MaybeSubmitSend(slot);
+            }
+        }
+    }
+
+    template <typename Completion>
+    void HandleAsyncAcceptComplete(const Completion& cqe) noexcept {
+        const u32 index = AsyncIoIdFromUserData(cqe.UserData);
+        if (index >= kAsyncAcceptSlots) {
+            return;
+        }
+        AsyncAcceptSlot& acceptSlot = AsyncAcceptSlots_[index];
+        if (!acceptSlot.Active ||
+            acceptSlot.Generation !=
+                AsyncIoGenerationFromUserData(cqe.UserData)) {
+            return;
+        }
+        const i32 result = cqe.Result;
+        Address peer;
+        const SocketLength peerLength = acceptSlot.Length;
+        if (result >= 0 && peerLength > 0) {
+            (void)Address::FromSockaddr(
+                reinterpret_cast<const sockaddr*>(&acceptSlot.Address),
+                peerLength, &peer);
+        }
+        acceptSlot.Active = false;
+        acceptSlot.Generation = 0;
+        acceptSlot.CancelQueued = false;
+        if (result < 0) {
+            if (AsyncShuttingDown_) {
+                return;
+            }
+            if (result == -125 || result == -9 || result == -22 ||
+                result == -88 || result == -95) {
+                ListenerFailed_ = true;
+            }
+            return;
+        }
+        Socket child;
+        const SocketResult adopted =
+            child.Adopt(static_cast<NativeSocket>(result));
+        if (!adopted.Ok()) {
+            (void)ftl::sys::CloseFd(static_cast<int>(result));
+            return;
+        }
+        if (AsyncShuttingDown_) {
+            (void)child.Close();
+            return;
+        }
+        SetupAsyncConnection(static_cast<Socket&&>(child), peer);
+    }
+
+    void SetupAsyncConnection(Socket&& child, const Address& peer) noexcept {
+        (void)child.SetNonBlocking(true);
+        if (Core_.Config_.TcpNoDelay) {
+            (void)child.SetNoDelay(true);
+        }
+        if (!Core_.HasFreeSlot()) {
+            Counters_->Backpressure();
+            Counters_->DroppedOne();
+            RejectSocket(child);
+            return;
+        }
+        BufferBlock* input = Core_.Pool_.Acquire();
+        if (input == nullptr) {
+            Counters_->PoolExhaustedOne();
+            Counters_->Backpressure();
+            Counters_->DroppedOne();
+            RejectSocket(child);
+            return;
+        }
+        const u32 slot = Core_.TakeFreeSlot();
+        Connection& conn = Core_.Conn(slot);
+        conn.Owner_ = &Core_;
+        conn.Slot_ = slot;
+        conn.Active_ = true;
+        conn.Opened_ = false;
+        conn.CloseAfterWrite_ = false;
+        conn.CloseNowRequested_ = false;
+        conn.AsyncClosing_ = false;
+        conn.IoPending_ = 0;
+        conn.IoWanted_ = 0;
+        conn.PendingReason_ = CloseReason::LocalClose;
+        conn.CloseReasonHint_ = CloseReason::LocalClose;
+        conn.Generation_ = NextGeneration();
+        conn.CurrentInterest_ = Interest::None;
+        conn.Socket_ = static_cast<Socket&&>(child);
+        conn.Peer_ = peer;
+        conn.Input_ = input;
+        input->Offset = 0;
+        input->Length = 0;
+        input->Next = nullptr;
+        conn.InputLen_ = 0;
+        conn.OutHead_ = nullptr;
+        conn.OutTail_ = nullptr;
+        conn.ReservedOut_ = nullptr;
+        conn.ReservedOutSize_ = 0;
+        conn.OutBytes_ = 0;
+        conn.Phase_ = ConnectionPhase::Header;
+        conn.PhaseStartMs_ = 0;
+        conn.RequestWindowStartMs_ = 0;
+        if (Core_.HasTimeouts()) {
+            const u64 now = Core_.CachedNowMs();
+            if (Core_.HasPhaseTimeouts()) {
+                conn.PhaseStartMs_ = now;
+            }
+            if (Core_.HasSlowlorisTimeout()) {
+                conn.RequestWindowStartMs_ = now;
+            }
+        }
+        conn.OutputStartMs_ = 0;
+        conn.DeadlineMs_ = 0;
+        conn.HeapIndex_ = WorkerCore::kNoTimer;
+        conn.RequestsDone_ = 0;
+        conn.UserData_ = 0;
+        if (Core_.Config_.EnableFrameCodec) {
+            const u32 maxPayload =
+                Core_.Config_.MaxFramePayload == 0
+                    ? detail::kDefaultMaxPayload
+                    : Core_.Config_.MaxFramePayload;
+            (void)conn.Decoder_.BindExternal(
+                MutableByteSpan(input->Data, input->Capacity), maxPayload);
+        } else {
+            conn.Decoder_.Reset();
+        }
+        Counters_->AcceptedOne();
+        Counters_->ActiveOne();
+        conn.Opened_ = true;
+        if constexpr (requires { Handler_.OnOpen(Context_, conn); }) {
+            Handler_.OnOpen(Context_, conn);
+        }
+        if (!conn.Active_) {
+            return;
+        }
+        if (conn.CloseNowRequested_) {
+            CloseConnection(slot, conn.PendingReason_);
+            return;
+        }
+        if (conn.OutBytes_ > 0) {
+            MaybeSubmitSend(slot);
+        } else if (conn.CloseAfterWrite_) {
+            CloseConnection(slot, conn.CloseReasonHint_);
+            return;
+        } else {
+            MaybeSubmitRecv(slot);
+        }
+        Core_.InvalidateNowCache();
+        if (conn.Active_ && Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
+    }
+
+    template <typename Completion>
+    void HandleAsyncRecvComplete(const Completion& cqe) noexcept {
+        const u32 slot = AsyncIoIdFromUserData(cqe.UserData);
+        if (slot >= Core_.MaxConnections()) {
+            return;
+        }
+        Connection& conn = Core_.Conn(slot);
+        if (!conn.Active_ ||
+            static_cast<u32>(conn.Generation_ & 0xFFFFFFFFu) !=
+                AsyncIoGenerationFromUserData(cqe.UserData)) {
+            return;
+        }
+        if ((conn.IoPending_ & kIoPendingRecv) == 0) {
+            return;
+        }
+        conn.IoPending_ &= static_cast<u8>(~kIoPendingRecv);
+        if (conn.AsyncClosing_) {
+            if (conn.IoPending_ == 0) {
+                FinishCloseConnection(slot, conn.PendingReason_);
+            }
+            return;
+        }
+        const i32 rawResult = cqe.Result;
+        if (rawResult == -11 || rawResult == -4) {
+            MaybeSubmitRecv(slot);
+            return;
+        }
+        if (rawResult < 0) {
+            CloseConnection(slot, CloseReason::Error);
+            return;
+        }
+        const bool peerEof = rawResult == 0;
+        if (rawResult > 0) {
+            const usize bytes = static_cast<usize>(rawResult);
+            Counters_->Read(bytes);
+            if (Core_.Config_.EnableFrameCodec) {
+                if (conn.Decoder_.Commit(bytes) != NetError::None) {
+                    CloseConnection(slot, CloseReason::FrameError);
+                    return;
+                }
+            } else {
+                conn.InputLen_ += bytes;
+            }
+        }
+        const bool frameCodec = Core_.Config_.EnableFrameCodec;
+        if (frameCodec) {
+            if (!peerEof) {
+                for (;;) {
+                    if (!conn.Active_) {
+                        return;
+                    }
+                    if (conn.CloseNowRequested_) {
+                        CloseConnection(slot, conn.PendingReason_);
+                        return;
+                    }
+                    if (conn.CloseAfterWrite_) {
+                        break;
+                    }
+                    FrameView view{};
+                    NetError frameError = NetError::NeedMoreData;
+                    if (!conn.Decoder_.NextFrame(&view, &frameError)) {
+                        if (frameError == NetError::NeedMoreData) {
+                            break;
+                        }
+                        CloseConnection(slot, CloseReason::FrameError);
+                        return;
+                    }
+                    conn.MarkRequestComplete();
+                    InvokeOnFrame(conn, view);
+                    if (!conn.Active_) {
+                        return;
+                    }
+                    if (conn.CloseNowRequested_) {
+                        CloseConnection(slot, conn.PendingReason_);
+                        return;
+                    }
+                    if (conn.CloseAfterWrite_) {
+                        break;
+                    }
+                }
+            }
+            if (peerEof) {
+                if (!conn.CloseAfterWrite_) {
+                    conn.CloseReasonHint_ = CloseReason::PeerClosed;
+                }
+                conn.CloseAfterWrite_ = true;
+            }
+        } else {
+            bool madeProgress = false;
+            while (conn.InputLen_ > 0) {
+                const usize before = conn.InputLen_;
+                usize consumed = InvokeOnData(conn);
+                if (!conn.Active_) {
+                    return;
+                }
+                if (conn.CloseNowRequested_) {
+                    CloseConnection(slot, conn.PendingReason_);
+                    return;
+                }
+                if (consumed > before) {
+                    consumed = before;
+                }
+                if (consumed > 0) {
+                    Core_.ConsumeInput(conn, consumed);
+                    madeProgress = true;
+                }
+                if (conn.CloseAfterWrite_) {
+                    break;
+                }
+                if (consumed == 0) {
+                    break;
+                }
+            }
+            if (conn.CloseNowRequested_) {
+                CloseConnection(slot, conn.PendingReason_);
+                return;
+            }
+            if (!conn.CloseAfterWrite_ &&
+                conn.InputLen_ >= Core_.InputLimit()) {
+                CloseConnection(slot, CloseReason::InputOverflow);
+                return;
+            }
+            (void)madeProgress;
+            if (peerEof) {
+                if (!conn.CloseAfterWrite_) {
+                    conn.CloseReasonHint_ = CloseReason::PeerClosed;
+                }
+                conn.CloseAfterWrite_ = true;
+            }
+        }
+        if (!conn.Active_) {
+            return;
+        }
+        if (conn.CloseNowRequested_) {
+            CloseConnection(slot, conn.PendingReason_);
+            return;
+        }
+        if (conn.OutBytes_ > 0) {
+            MaybeSubmitSend(slot);
+        }
+        if (conn.CloseAfterWrite_) {
+            if (conn.OutBytes_ == 0 &&
+                (conn.IoPending_ & kIoPendingSend) == 0) {
+                CloseConnection(slot, conn.CloseReasonHint_);
+            }
+            return;
+        }
+        if (conn.OutBytes_ == 0) {
+            MaybeSubmitRecv(slot);
+        }
+        Core_.InvalidateNowCache();
+        if (conn.Active_ && !conn.AsyncClosing_ && Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
+    }
+
+    template <typename Completion>
+    void HandleAsyncSendComplete(const Completion& cqe) noexcept {
+        const u32 slot = AsyncIoIdFromUserData(cqe.UserData);
+        if (slot >= Core_.MaxConnections()) {
+            return;
+        }
+        Connection& conn = Core_.Conn(slot);
+        if (!conn.Active_ ||
+            static_cast<u32>(conn.Generation_ & 0xFFFFFFFFu) !=
+                AsyncIoGenerationFromUserData(cqe.UserData)) {
+            return;
+        }
+        if ((conn.IoPending_ & kIoPendingSend) == 0) {
+            return;
+        }
+        conn.IoPending_ &= static_cast<u8>(~kIoPendingSend);
+        if (conn.AsyncClosing_) {
+            if (conn.IoPending_ == 0) {
+                FinishCloseConnection(slot, conn.PendingReason_);
+            }
+            return;
+        }
+        const i32 rawResult = cqe.Result;
+        if (rawResult == -11 || rawResult == -4) {
+            MaybeSubmitSend(slot);
+            return;
+        }
+        if (rawResult <= 0) {
+            CloseConnection(slot, CloseReason::Error);
+            return;
+        }
+        const usize sent = static_cast<usize>(rawResult);
+        if (conn.OutHead_ != nullptr) {
+            conn.OutHead_->Offset += sent;
+            if (conn.OutHead_->Offset >= conn.OutHead_->Length) {
+                Core_.DropOutHeadBlock(conn);
+            }
+        }
+        Core_.AccountSent(conn, sent);
+        if (conn.OutBytes_ == 0) {
+            conn.OutHead_ = nullptr;
+            conn.OutTail_ = nullptr;
+            conn.OutputStartMs_ = 0;
+            Core_.InvalidateNowCache();
+            if (Core_.HasPhaseTimeouts()) {
+                ResetPhaseTimerForOutputDrain(conn, Core_.CachedNowMs());
+            }
+            if (conn.CloseNowRequested_) {
+                CloseConnection(slot, conn.PendingReason_);
+                return;
+            }
+            if (conn.CloseAfterWrite_) {
+                CloseConnection(slot, conn.CloseReasonHint_);
+                return;
+            }
+            MaybeSubmitRecv(slot);
+        } else {
+            MaybeSubmitSend(slot);
+        }
+        Core_.InvalidateNowCache();
+        if (conn.Active_ && !conn.AsyncClosing_ && Core_.HasTimeouts()) {
+            Core_.RefreshDeadline(conn, Core_.CachedNowMs());
+        }
+    }
+
+    template <typename B = Backend>
+    void RunAsync() noexcept {
+        using Completion = typename B::Completion;
+        Completion completions[kEventBatch];
+        B& backend = Reactor_.GetBackend();
+        while (!StopRequested()) {
+            Core_.InvalidateNowCache();
+            ExpireTimers();
+            if (StopRequested()) {
+                break;
+            }
+            RefillAsyncAccepts();
+            const i32 timeoutMs = ComputeWaitTimeoutMs();
+            Result<usize> ready = backend.WaitCompletions(
+                ftl::span<Completion>(completions, kEventBatch),
+                timeoutMs);
+            if (!ready) {
+                if (ready.error == ReactorError::Interrupted) {
+                    continue;
+                }
+                if (ready.error == ReactorError::Busy ||
+                    ready.error == ReactorError::WouldBlock) {
+                    ftl::mt::ThisThread::yield();
+                    continue;
+                }
+                ftl::sys::SleepNs(1000000);
+                continue;
+            }
+            const usize count = ready.value;
+            for (usize i = 0; i < count; ++i) {
+                Core_.InvalidateNowCache();
+                HandleAsyncCompletion(completions[i]);
+                Core_.FlushPendingRequests();
+            }
+            if (StopRequested() || ListenerFailed_) {
+                break;
+            }
+            RetryAsyncWanted();
+            RefillAsyncAccepts();
+        }
+        Core_.FlushPendingRequests();
+    }
+
+    template <typename B = Backend>
+    void DrainAsyncShutdown() noexcept {
+        using Completion = typename B::Completion;
+        Completion completions[64];
+        B& backend = Reactor_.GetBackend();
+        for (;;) {
+            bool pending = false;
+            for (u32 slot = 0; slot < Core_.MaxConnections(); ++slot) {
+                Connection& conn = Core_.Conn(slot);
+                if (!conn.Active_) {
+                    continue;
+                }
+                if (conn.AsyncClosing_ && conn.IoPending_ == 0) {
+                    FinishCloseConnection(slot, conn.PendingReason_);
+                    continue;
+                }
+                if (conn.IoPending_ != 0 || conn.AsyncClosing_) {
+                    pending = true;
+                }
+            }
+            for (usize i = 0; i < kAsyncAcceptSlots; ++i) {
+                if (AsyncAcceptSlots_[i].Active) {
+                    pending = true;
+                }
+            }
+            if (!pending) {
+                break;
+            }
+            CancelAsyncAccepts();
+            Result<usize> ready = backend.WaitCompletions(
+                ftl::span<Completion>(completions, 64), 50);
+            if (!ready) {
+                if (ready.error == ReactorError::Interrupted) {
+                    continue;
+                }
+                if (ready.error == ReactorError::NotSupported ||
+                    ready.error == ReactorError::Closed) {
+                    break;
+                }
+                continue;
+            }
+            const usize count = ready.value;
+            for (usize i = 0; i < count; ++i) {
+                HandleAsyncCompletion(completions[i]);
+                Core_.FlushPendingRequests();
+            }
+        }
     }
 
     void CloseAllConnections(CloseReason reason) noexcept {
@@ -4482,7 +5597,12 @@ private:
     Socket Listener_;
     bool HandlerStarted_ = false;
     bool ListenerFailed_ = false;
+    bool AsyncMode_ = false;
+    bool AsyncShuttingDown_ = false;
+    bool AsyncRetryWanted_ = false;
     u64 NextGeneration_ = 0;
+    u32 AcceptGeneration_ = 0;
+    AsyncAcceptSlot AsyncAcceptSlots_[kAsyncAcceptSlots];
     Event EventScratch_[kEventBatch];
 };
 
@@ -4729,6 +5849,12 @@ public:
 
 private:
     static u32 ResolveWorkerCount(u32 requested) noexcept {
+#if defined(_WIN32)
+        // Windows has no SO_REUSEPORT; the readiness fallback uses one
+        // listener on one worker until the IOCP completion path is wired in.
+        (void)requested;
+        return 1;
+#else
         if (requested != 0) {
             return requested;
         }
@@ -4737,6 +5863,7 @@ private:
             hardware = 1;
         }
         return hardware > kMaxWorkers ? kMaxWorkers : hardware;
+#endif
     }
 
     ReactorError ValidateAndNormalize() noexcept {
@@ -4753,6 +5880,17 @@ private:
         if (Config_.MaxConnectionsPerWorker == 0 ||
             Config_.MaxConnectionsPerWorker > (1u << 20)) {
             return ReactorError::InvalidArgument;
+        }
+        if constexpr (detail::ReactorBackendCapacity<Backend>::kLimited) {
+            constexpr usize backendCapacity =
+                detail::ReactorBackendCapacity<Backend>::kCapacity;
+            if (backendCapacity <= 1) {
+                return ReactorError::InvalidArgument;
+            }
+            constexpr usize maxConnections = backendCapacity - 1;
+            if (Config_.MaxConnectionsPerWorker > maxConnections) {
+                Config_.MaxConnectionsPerWorker = maxConnections;
+            }
         }
         if (Config_.BufferBlockSize < 16) {
             return ReactorError::InvalidArgument;

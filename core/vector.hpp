@@ -87,6 +87,24 @@ public:
             return *this;
         }
         other.DebugTouch("copy assign");
+        const Size otherSize = LengthBetween(other.begin_, other.end_);
+        if (otherSize <= CapacityValue()) {
+            clear();
+            if (otherSize != 0) {
+                if constexpr (ftl::IsTriviallyCopyableV<T> &&
+                              FTL_VECTOR_IMPLICIT_LIFETIME(T)) {
+                    ftl::mem::Copy(begin_, other.begin_, otherSize * sizeof(T));
+                    end_ = begin_ + otherSize;
+                } else {
+                    for (Size i = 0; i < otherSize; ++i) {
+                        CopyConstructAt(begin_ + i, other.begin_[i]);
+                        ++end_;
+                    }
+                }
+            }
+            FTL_CORE_DEBUG_CLAIM();
+            return *this;
+        }
         vector copy;
         if (!copy.CopyFrom(other)) {
             return *this;

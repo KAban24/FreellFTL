@@ -167,6 +167,13 @@ inline void Dot8(const core::Vec3Batch& a, const core::Vec3Batch& b, float* out)
     }
 }
 
+inline void DotBlocks(const core::Vec3Batch* a, const core::Vec3Batch* b, float* out,
+                      Size count) noexcept {
+    for (Size i = 0; i < count; ++i) {
+        Dot8(a[i], b[i], out + i * 8u);
+    }
+}
+
 inline void Cross8(const core::Vec3Batch& a, const core::Vec3Batch& b,
                    core::Vec3Batch& out) noexcept {
     for (int lane = 0; lane < 8; ++lane) {
@@ -258,6 +265,23 @@ inline void Dot8(const core::Vec3Batch& a, const core::Vec3Batch& b, float* out)
     __m256 p = _mm256_add_ps(_mm256_mul_ps(ax, bx), _mm256_mul_ps(ay, by));
     p = _mm256_add_ps(p, _mm256_mul_ps(az, bz));
     _mm256_storeu_ps(out, p);
+    _mm256_zeroupper();
+}
+
+FTL_MA_AVX2_TARGET
+inline void DotBlocks(const core::Vec3Batch* a, const core::Vec3Batch* b, float* out,
+                      Size count) noexcept {
+    for (Size i = 0; i < count; ++i) {
+        const __m256 ax = _mm256_loadu_ps(a[i].x);
+        const __m256 ay = _mm256_loadu_ps(a[i].y);
+        const __m256 az = _mm256_loadu_ps(a[i].z);
+        const __m256 bx = _mm256_loadu_ps(b[i].x);
+        const __m256 by = _mm256_loadu_ps(b[i].y);
+        const __m256 bz = _mm256_loadu_ps(b[i].z);
+        __m256 p = _mm256_add_ps(_mm256_mul_ps(ax, bx), _mm256_mul_ps(ay, by));
+        p = _mm256_add_ps(p, _mm256_mul_ps(az, bz));
+        _mm256_storeu_ps(out + i * 8u, p);
+    }
     _mm256_zeroupper();
 }
 
@@ -431,6 +455,10 @@ inline bool Available() noexcept {
 inline void Dot8(const core::Vec3Batch& a, const core::Vec3Batch& b, float* out) noexcept {
     ::ftl::ma::scalar::Dot8(a, b, out);
 }
+inline void DotBlocks(const core::Vec3Batch* a, const core::Vec3Batch* b, float* out,
+                      Size count) noexcept {
+    ::ftl::ma::scalar::DotBlocks(a, b, out, count);
+}
 inline void Cross8(const core::Vec3Batch& a, const core::Vec3Batch& b,
                    core::Vec3Batch& out) noexcept {
     ::ftl::ma::scalar::Cross8(a, b, out);
@@ -502,6 +530,21 @@ inline Size ClampLaneCount(Size count) noexcept {
         return 8u;
     }
     return count;
+}
+
+// Processes count contiguous Vec3Batch blocks: out[i * 8 .. i * 8 + 7] gets
+// the 8-lane dot of a[i] and b[i]. count == 0 is a valid no-op; a, b and out
+// must be non-null when count > 0. There is no partial-block tail handling.
+inline void DotBlocks(const core::Vec3Batch* a, const core::Vec3Batch* b, float* out,
+                      Size count) noexcept {
+    if (count == 0u) {
+        return;
+    }
+    if (HasAvx2()) {
+        Avx2::DotBlocks(a, b, out, count);
+    } else {
+        Scalar::DotBlocks(a, b, out, count);
+    }
 }
 
 // Runtime-dispatched batch entry points. count is the number of valid lanes

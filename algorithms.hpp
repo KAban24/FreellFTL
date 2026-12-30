@@ -584,6 +584,74 @@ inline void RadixSortRange(T* data, unsigned count, unsigned bitsLeft) {
 }
 
 template <typename T>
+inline bool RadixSortSmallLsd(T* data, unsigned count, unsigned bitsLeft) {
+    using Traits = RadixKeyTraits<T>;
+    using Key = typename Traits::Key;
+    if constexpr (sizeof(Key) > sizeof(unsigned)) {
+        (void)data;
+        (void)count;
+        (void)bitsLeft;
+        return false;
+    } else {
+        constexpr unsigned kMaxPasses = 4;
+        constexpr unsigned kMaxStackCount =
+            static_cast<unsigned>(4096u / sizeof(T));
+        if (count > kMaxStackCount || bitsLeft == 0u || bitsLeft > 32u) {
+            return false;
+        }
+        const unsigned passes = (bitsLeft + 7u) / 8u;
+        unsigned counts[kMaxPasses][256];
+        for (unsigned p = 0u; p < passes; ++p) {
+            for (unsigned b = 0u; b < 256u; ++b) {
+                counts[p][b] = 0u;
+            }
+        }
+        for (unsigned i = 0u; i < count; ++i) {
+            const Key key = Traits::Map(data[i]);
+            for (unsigned p = 0u; p < passes; ++p) {
+                ++counts[p][(static_cast<unsigned>(key) >> (p * 8u)) & 0xFFu];
+            }
+        }
+        T scratch[kMaxStackCount];
+        T* src = data;
+        T* dst = scratch;
+        unsigned executed = 0u;
+        for (unsigned p = 0u; p < passes; ++p) {
+            unsigned sum = 0u;
+            bool singleBucket = false;
+            for (unsigned b = 0u; b < 256u; ++b) {
+                const unsigned countInBucket = counts[p][b];
+                if (countInBucket == count) {
+                    singleBucket = true;
+                    break;
+                }
+                counts[p][b] = sum;
+                sum += countInBucket;
+            }
+            if (singleBucket) {
+                continue;
+            }
+            const unsigned shift = p * 8u;
+            for (unsigned i = 0u; i < count; ++i) {
+                const unsigned digit =
+                    (static_cast<unsigned>(Traits::Map(src[i])) >> shift) & 0xFFu;
+                dst[counts[p][digit]++] = src[i];
+            }
+            T* temporary = src;
+            src = dst;
+            dst = temporary;
+            ++executed;
+        }
+        if ((executed & 1u) != 0u) {
+            for (unsigned i = 0u; i < count; ++i) {
+                data[i] = src[i];
+            }
+        }
+        return true;
+    }
+}
+
+template <typename T>
 inline void RadixSortIntegral(T* data, unsigned count) {
     using Traits = RadixKeyTraits<T>;
     using Key = typename Traits::Key;
@@ -640,6 +708,9 @@ inline void RadixSortIntegral(T* data, unsigned count) {
     const unsigned bitsLeft =
         RadixKeyBitLength(static_cast<Key>(minimumKey ^ maximumKey));
     if (bitsLeft == 0) {
+        return;
+    }
+    if (RadixSortSmallLsd(data, count, bitsLeft)) {
         return;
     }
     if (count <= kRadixSmallTopThreshold) {

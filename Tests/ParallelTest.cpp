@@ -1906,6 +1906,17 @@ void TestDiagnostics() {
     }
     {
         const std::string text = CaptureStderr([&] {
+            for (int i = 0; i < 4; ++i) {
+                const Status status = ParallelFor(executor, static_cast<Size>(16), [](Size) noexcept {});
+                CHECK(status == Status::Ok);
+            }
+        });
+        const std::size_t first = text.find("FTL-MT-06");
+        CHECK(first != std::string::npos);
+        CHECK(text.find("FTL-MT-06", first + 1) == std::string::npos);
+    }
+    {
+        const std::string text = CaptureStderr([&] {
             int values[64];
             for (int i = 0; i < 64; ++i) {
                 values[i] = i;
@@ -1991,6 +2002,38 @@ void TestDiagnostics() {
 #endif
 }
 
+void TestInlineThresholdBoundary() {
+    Executor executor(2, 128);
+    CHECK(executor.Start());
+    const ThreadId caller = ThisThread::get_id();
+    const auto run = [&](Size count, const ParallelOptions& options) {
+        std::vector<unsigned> values(count, 0u);
+        std::atomic<int> workerHits{0};
+        const Status status = ParallelFor(
+            executor, count,
+            [&](Size index) noexcept {
+                if (index == 0u && ThisThread::get_id() != caller) {
+                    workerHits.fetch_add(1, std::memory_order_relaxed);
+                }
+                values[index] = 1u;
+            },
+            options);
+        CHECK(status == Status::Ok);
+        for (Size i = 0; i < count; ++i) {
+            CHECK(values[i] == 1u);
+        }
+        return workerHits.load(std::memory_order_relaxed);
+    };
+    ParallelOptions defaults;
+    CHECK(run(static_cast<Size>(256), defaults) == 0);
+    CHECK(run(static_cast<Size>(4095), defaults) == 0);
+    CHECK(run(static_cast<Size>(4096), defaults) > 0);
+    ParallelOptions forced;
+    forced.minParallelCount = 1;
+    CHECK(run(static_cast<Size>(256), forced) > 0);
+    CHECK(executor.Stop(true));
+}
+
 } // namespace
 
 int main() {
@@ -2008,6 +2051,7 @@ int main() {
     RunTest("allocation balance", TestAllocationBalance);
     RunTest("custom executor concept", TestCustomExecutor);
     RunTest("pipeline concurrent drain", TestPipelineConcurrentDrain);
+    RunTest("inline threshold boundary", TestInlineThresholdBoundary);
     RunTest("safety diagnostics", TestDiagnostics);
     std::printf("ftl parallel tests passed\n");
     std::fflush(stdout);

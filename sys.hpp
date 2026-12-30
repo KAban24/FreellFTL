@@ -11,6 +11,9 @@
 #if !defined(_WIN32) && !defined(FTL_SYS_FREESTANDING) && \
     (!defined(__STDC_HOSTED__) || (__STDC_HOSTED__ == 1))
 #  include <errno.h>
+#  define FTL_SYS_HAS_ERRNO 1
+#else
+#  define FTL_SYS_HAS_ERRNO 0
 #endif
 
 #if defined(_WIN32)
@@ -141,7 +144,139 @@ inline long RawSyscall(long, long = 0, long = 0, long = 0,
 }
 #endif
 
-#if defined(__linux__)
+#if FTL_SYS_HAS_ERRNO
+// Hosted POSIX: take the values from the platform <errno.h> before the
+// redirection below replaces the bare E* macros with the kE* aliases.
+inline constexpr int kEPERM = EPERM;
+inline constexpr int kENOENT = ENOENT;
+inline constexpr int kESRCH = ESRCH;
+inline constexpr int kEINTR = EINTR;
+inline constexpr int kEIO = EIO;
+inline constexpr int kENXIO = ENXIO;
+inline constexpr int kE2BIG = E2BIG;
+inline constexpr int kENOEXEC = ENOEXEC;
+inline constexpr int kEBADF = EBADF;
+inline constexpr int kECHILD = ECHILD;
+inline constexpr int kEAGAIN = EAGAIN;
+inline constexpr int kEWOULDBLOCK = EWOULDBLOCK;
+inline constexpr int kENOMEM = ENOMEM;
+inline constexpr int kEACCES = EACCES;
+inline constexpr int kEFAULT = EFAULT;
+inline constexpr int kEBUSY = EBUSY;
+inline constexpr int kEEXIST = EEXIST;
+inline constexpr int kEXDEV = EXDEV;
+inline constexpr int kENODEV = ENODEV;
+inline constexpr int kENOTDIR = ENOTDIR;
+inline constexpr int kEISDIR = EISDIR;
+inline constexpr int kEINVAL = EINVAL;
+inline constexpr int kENFILE = ENFILE;
+inline constexpr int kEMFILE = EMFILE;
+inline constexpr int kENOTTY = ENOTTY;
+inline constexpr int kETXTBSY = ETXTBSY;
+inline constexpr int kEFBIG = EFBIG;
+inline constexpr int kENOSPC = ENOSPC;
+inline constexpr int kESPIPE = ESPIPE;
+inline constexpr int kEROFS = EROFS;
+inline constexpr int kEMLINK = EMLINK;
+inline constexpr int kEPIPE = EPIPE;
+inline constexpr int kEDOM = EDOM;
+inline constexpr int kERANGE = ERANGE;
+inline constexpr int kEDEADLK = EDEADLK;
+inline constexpr int kENAMETOOLONG = ENAMETOOLONG;
+inline constexpr int kENOLCK = ENOLCK;
+inline constexpr int kENOSYS = ENOSYS;
+inline constexpr int kENOTEMPTY = ENOTEMPTY;
+inline constexpr int kELOOP = ELOOP;
+inline constexpr int kENOMSG = ENOMSG;
+#if defined(ENODATA)
+inline constexpr int kENODATA = ENODATA;
+#else
+inline constexpr int kENODATA = -1;
+#endif
+#if defined(ETIME)
+inline constexpr int kETIME = ETIME;
+#else
+inline constexpr int kETIME = -1;
+#endif
+inline constexpr int kEBADMSG = EBADMSG;
+inline constexpr int kEOVERFLOW = EOVERFLOW;
+inline constexpr int kEILSEQ = EILSEQ;
+inline constexpr int kENOTSOCK = ENOTSOCK;
+inline constexpr int kEDESTADDRREQ = EDESTADDRREQ;
+inline constexpr int kEMSGSIZE = EMSGSIZE;
+inline constexpr int kEPROTOTYPE = EPROTOTYPE;
+inline constexpr int kENOPROTOOPT = ENOPROTOOPT;
+inline constexpr int kEPROTONOSUPPORT = EPROTONOSUPPORT;
+#if defined(ESOCKTNOSUPPORT)
+inline constexpr int kESOCKTNOSUPPORT = ESOCKTNOSUPPORT;
+#else
+inline constexpr int kESOCKTNOSUPPORT = -1;
+#endif
+#if defined(EOPNOTSUPP)
+inline constexpr int kEOPNOTSUPP = EOPNOTSUPP;
+#else
+inline constexpr int kEOPNOTSUPP = ENOTSUP;
+#endif
+#if defined(EPFNOSUPPORT)
+inline constexpr int kEPFNOSUPPORT = EPFNOSUPPORT;
+#else
+inline constexpr int kEPFNOSUPPORT = -1;
+#endif
+inline constexpr int kEAFNOSUPPORT = EAFNOSUPPORT;
+inline constexpr int kEADDRINUSE = EADDRINUSE;
+inline constexpr int kEADDRNOTAVAIL = EADDRNOTAVAIL;
+inline constexpr int kENETDOWN = ENETDOWN;
+inline constexpr int kENETUNREACH = ENETUNREACH;
+inline constexpr int kENETRESET = ENETRESET;
+inline constexpr int kECONNABORTED = ECONNABORTED;
+inline constexpr int kECONNRESET = ECONNRESET;
+inline constexpr int kENOBUFS = ENOBUFS;
+inline constexpr int kEISCONN = EISCONN;
+inline constexpr int kENOTCONN = ENOTCONN;
+#if defined(ESHUTDOWN)
+inline constexpr int kESHUTDOWN = ESHUTDOWN;
+#else
+inline constexpr int kESHUTDOWN = -1;
+#endif
+#if defined(ETOOMANYREFS)
+inline constexpr int kETOOMANYREFS = ETOOMANYREFS;
+#else
+inline constexpr int kETOOMANYREFS = -1;
+#endif
+inline constexpr int kETIMEDOUT = ETIMEDOUT;
+inline constexpr int kECONNREFUSED = ECONNREFUSED;
+#if defined(EHOSTDOWN)
+inline constexpr int kEHOSTDOWN = EHOSTDOWN;
+#else
+inline constexpr int kEHOSTDOWN = -1;
+#endif
+inline constexpr int kEHOSTUNREACH = EHOSTUNREACH;
+inline constexpr int kEALREADY = EALREADY;
+inline constexpr int kEINPROGRESS = EINPROGRESS;
+inline constexpr int kESTALE = ESTALE;
+inline constexpr int kECANCELED = ECANCELED;
+#if defined(ENOTSUP)
+inline constexpr int kENOTSUP = ENOTSUP;
+#else
+inline constexpr int kENOTSUP = EOPNOTSUPP;
+#endif
+#if defined(EDEADLOCK)
+inline constexpr int kEDEADLOCK = EDEADLOCK;
+#else
+inline constexpr int kEDEADLOCK = EDEADLK;
+#endif
+inline constexpr int kEDQUOT = EDQUOT;
+#if defined(EOWNERDEAD)
+inline constexpr int kEOWNERDEAD = EOWNERDEAD;
+#else
+inline constexpr int kEOWNERDEAD = -1;
+#endif
+#if defined(ENOTRECOVERABLE)
+inline constexpr int kENOTRECOVERABLE = ENOTRECOVERABLE;
+#else
+inline constexpr int kENOTRECOVERABLE = -1;
+#endif
+#elif defined(__linux__)
 inline constexpr int kEPERM = 1;
 inline constexpr int kENOENT = 2;
 inline constexpr int kESRCH = 3;
@@ -223,7 +358,316 @@ inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
 inline constexpr int kEDQUOT = 122;
 inline constexpr int kEOWNERDEAD = 130;
 inline constexpr int kENOTRECOVERABLE = 131;
+#elif defined(__EMSCRIPTEN__)
+// Freestanding Emscripten fallback: WASI libc base values (1..76) plus the
+// Emscripten-only codes above the WASI range (100+).
+inline constexpr int kEPERM = 63;
+inline constexpr int kENOENT = 44;
+inline constexpr int kESRCH = 71;
+inline constexpr int kEINTR = 27;
+inline constexpr int kEIO = 29;
+inline constexpr int kENXIO = 60;
+inline constexpr int kE2BIG = 1;
+inline constexpr int kENOEXEC = 45;
+inline constexpr int kEBADF = 8;
+inline constexpr int kECHILD = 12;
+inline constexpr int kEAGAIN = 6;
+inline constexpr int kEWOULDBLOCK = 6;
+inline constexpr int kENOMEM = 48;
+inline constexpr int kEACCES = 2;
+inline constexpr int kEFAULT = 21;
+inline constexpr int kEBUSY = 10;
+inline constexpr int kEEXIST = 20;
+inline constexpr int kEXDEV = 75;
+inline constexpr int kENODEV = 43;
+inline constexpr int kENOTDIR = 54;
+inline constexpr int kEISDIR = 31;
+inline constexpr int kEINVAL = 28;
+inline constexpr int kENFILE = 41;
+inline constexpr int kEMFILE = 33;
+inline constexpr int kENOTTY = 59;
+inline constexpr int kETXTBSY = 74;
+inline constexpr int kEFBIG = 22;
+inline constexpr int kENOSPC = 51;
+inline constexpr int kESPIPE = 70;
+inline constexpr int kEROFS = 69;
+inline constexpr int kEMLINK = 34;
+inline constexpr int kEPIPE = 64;
+inline constexpr int kEDOM = 18;
+inline constexpr int kERANGE = 68;
+inline constexpr int kEDEADLK = 16;
+inline constexpr int kENAMETOOLONG = 37;
+inline constexpr int kENOLCK = 46;
+inline constexpr int kENOSYS = 52;
+inline constexpr int kENOTEMPTY = 55;
+inline constexpr int kELOOP = 32;
+inline constexpr int kENOMSG = 49;
+inline constexpr int kENODATA = 116;
+inline constexpr int kETIME = 117;
+inline constexpr int kEBADMSG = 9;
+inline constexpr int kEOVERFLOW = 61;
+inline constexpr int kEILSEQ = 25;
+inline constexpr int kENOTSOCK = 57;
+inline constexpr int kEDESTADDRREQ = 17;
+inline constexpr int kEMSGSIZE = 35;
+inline constexpr int kEPROTOTYPE = 67;
+inline constexpr int kENOPROTOOPT = 50;
+inline constexpr int kEPROTONOSUPPORT = 66;
+inline constexpr int kESOCKTNOSUPPORT = 137;
+inline constexpr int kEOPNOTSUPP = 138;
+inline constexpr int kEPFNOSUPPORT = 139;
+inline constexpr int kEAFNOSUPPORT = 5;
+inline constexpr int kEADDRINUSE = 3;
+inline constexpr int kEADDRNOTAVAIL = 4;
+inline constexpr int kENETDOWN = 38;
+inline constexpr int kENETUNREACH = 40;
+inline constexpr int kENETRESET = 39;
+inline constexpr int kECONNABORTED = 13;
+inline constexpr int kECONNRESET = 15;
+inline constexpr int kENOBUFS = 42;
+inline constexpr int kEISCONN = 30;
+inline constexpr int kENOTCONN = 53;
+inline constexpr int kESHUTDOWN = 140;
+inline constexpr int kETOOMANYREFS = 141;
+inline constexpr int kETIMEDOUT = 73;
+inline constexpr int kECONNREFUSED = 14;
+inline constexpr int kEHOSTDOWN = 142;
+inline constexpr int kEHOSTUNREACH = 23;
+inline constexpr int kEALREADY = 7;
+inline constexpr int kEINPROGRESS = 26;
+inline constexpr int kESTALE = 72;
+inline constexpr int kECANCELED = 11;
+inline constexpr int kENOTSUP = ftl::sys::kEOPNOTSUPP;
+inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
+inline constexpr int kEDQUOT = 19;
+inline constexpr int kEOWNERDEAD = 62;
+inline constexpr int kENOTRECOVERABLE = 56;
+#elif defined(__WASI__) || defined(__wasi__) || defined(__wasip1__)
+// Freestanding WASI-libc fallback: base errno values 1..76. Codes without a
+// WASI equivalent (ENODATA/ETIME and legacy socket errors) fall back to -1.
+inline constexpr int kEPERM = 63;
+inline constexpr int kENOENT = 44;
+inline constexpr int kESRCH = 71;
+inline constexpr int kEINTR = 27;
+inline constexpr int kEIO = 29;
+inline constexpr int kENXIO = 60;
+inline constexpr int kE2BIG = 1;
+inline constexpr int kENOEXEC = 45;
+inline constexpr int kEBADF = 8;
+inline constexpr int kECHILD = 12;
+inline constexpr int kEAGAIN = 6;
+inline constexpr int kEWOULDBLOCK = 6;
+inline constexpr int kENOMEM = 48;
+inline constexpr int kEACCES = 2;
+inline constexpr int kEFAULT = 21;
+inline constexpr int kEBUSY = 10;
+inline constexpr int kEEXIST = 20;
+inline constexpr int kEXDEV = 75;
+inline constexpr int kENODEV = 43;
+inline constexpr int kENOTDIR = 54;
+inline constexpr int kEISDIR = 31;
+inline constexpr int kEINVAL = 28;
+inline constexpr int kENFILE = 41;
+inline constexpr int kEMFILE = 33;
+inline constexpr int kENOTTY = 59;
+inline constexpr int kETXTBSY = 74;
+inline constexpr int kEFBIG = 22;
+inline constexpr int kENOSPC = 51;
+inline constexpr int kESPIPE = 70;
+inline constexpr int kEROFS = 69;
+inline constexpr int kEMLINK = 34;
+inline constexpr int kEPIPE = 64;
+inline constexpr int kEDOM = 18;
+inline constexpr int kERANGE = 68;
+inline constexpr int kEDEADLK = 16;
+inline constexpr int kENAMETOOLONG = 37;
+inline constexpr int kENOLCK = 46;
+inline constexpr int kENOSYS = 52;
+inline constexpr int kENOTEMPTY = 55;
+inline constexpr int kELOOP = 32;
+inline constexpr int kENOMSG = 49;
+inline constexpr int kENODATA = -1;
+inline constexpr int kETIME = -1;
+inline constexpr int kEBADMSG = 9;
+inline constexpr int kEOVERFLOW = 61;
+inline constexpr int kEILSEQ = 25;
+inline constexpr int kENOTSOCK = 57;
+inline constexpr int kEDESTADDRREQ = 17;
+inline constexpr int kEMSGSIZE = 35;
+inline constexpr int kEPROTOTYPE = 67;
+inline constexpr int kENOPROTOOPT = 50;
+inline constexpr int kEPROTONOSUPPORT = 66;
+inline constexpr int kESOCKTNOSUPPORT = -1;
+inline constexpr int kEOPNOTSUPP = 58;
+inline constexpr int kEPFNOSUPPORT = -1;
+inline constexpr int kEAFNOSUPPORT = 5;
+inline constexpr int kEADDRINUSE = 3;
+inline constexpr int kEADDRNOTAVAIL = 4;
+inline constexpr int kENETDOWN = 38;
+inline constexpr int kENETUNREACH = 40;
+inline constexpr int kENETRESET = 39;
+inline constexpr int kECONNABORTED = 13;
+inline constexpr int kECONNRESET = 15;
+inline constexpr int kENOBUFS = 42;
+inline constexpr int kEISCONN = 30;
+inline constexpr int kENOTCONN = 53;
+inline constexpr int kESHUTDOWN = -1;
+inline constexpr int kETOOMANYREFS = -1;
+inline constexpr int kETIMEDOUT = 73;
+inline constexpr int kECONNREFUSED = 14;
+inline constexpr int kEHOSTDOWN = -1;
+inline constexpr int kEHOSTUNREACH = 23;
+inline constexpr int kEALREADY = 7;
+inline constexpr int kEINPROGRESS = 26;
+inline constexpr int kESTALE = 72;
+inline constexpr int kECANCELED = 11;
+inline constexpr int kENOTSUP = ftl::sys::kEOPNOTSUPP;
+inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
+inline constexpr int kEDQUOT = 19;
+inline constexpr int kEOWNERDEAD = 62;
+inline constexpr int kENOTRECOVERABLE = 56;
+#elif !defined(_WIN32) && (defined(__APPLE__) || defined(__FreeBSD__) || \
+    defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__))
+// Freestanding BSD/Darwin fallback (no <errno.h>): shared POSIX/BSD
+// numbers below, with platform-specific extended values after them.
+inline constexpr int kEPERM = 1;
+inline constexpr int kENOENT = 2;
+inline constexpr int kESRCH = 3;
+inline constexpr int kEINTR = 4;
+inline constexpr int kEIO = 5;
+inline constexpr int kENXIO = 6;
+inline constexpr int kE2BIG = 7;
+inline constexpr int kENOEXEC = 8;
+inline constexpr int kEBADF = 9;
+inline constexpr int kECHILD = 10;
+inline constexpr int kEAGAIN = 35;
+inline constexpr int kEWOULDBLOCK = 35;
+inline constexpr int kENOMEM = 12;
+inline constexpr int kEACCES = 13;
+inline constexpr int kEFAULT = 14;
+inline constexpr int kEBUSY = 16;
+inline constexpr int kEEXIST = 17;
+inline constexpr int kEXDEV = 18;
+inline constexpr int kENODEV = 19;
+inline constexpr int kENOTDIR = 20;
+inline constexpr int kEISDIR = 21;
+inline constexpr int kEINVAL = 22;
+inline constexpr int kENFILE = 23;
+inline constexpr int kEMFILE = 24;
+inline constexpr int kENOTTY = 25;
+inline constexpr int kETXTBSY = 26;
+inline constexpr int kEFBIG = 27;
+inline constexpr int kENOSPC = 28;
+inline constexpr int kESPIPE = 29;
+inline constexpr int kEROFS = 30;
+inline constexpr int kEMLINK = 31;
+inline constexpr int kEPIPE = 32;
+inline constexpr int kEDOM = 33;
+inline constexpr int kERANGE = 34;
+inline constexpr int kEDEADLK = 11;
+inline constexpr int kENAMETOOLONG = 63;
+inline constexpr int kENOLCK = 77;
+inline constexpr int kENOSYS = 78;
+inline constexpr int kENOTEMPTY = 66;
+inline constexpr int kELOOP = 62;
+inline constexpr int kENOTSOCK = 38;
+inline constexpr int kEDESTADDRREQ = 39;
+inline constexpr int kEMSGSIZE = 40;
+inline constexpr int kEPROTOTYPE = 41;
+inline constexpr int kENOPROTOOPT = 42;
+inline constexpr int kEPROTONOSUPPORT = 43;
+inline constexpr int kESOCKTNOSUPPORT = 44;
+inline constexpr int kEPFNOSUPPORT = 46;
+inline constexpr int kEAFNOSUPPORT = 47;
+inline constexpr int kEADDRINUSE = 48;
+inline constexpr int kEADDRNOTAVAIL = 49;
+inline constexpr int kENETDOWN = 50;
+inline constexpr int kENETUNREACH = 51;
+inline constexpr int kENETRESET = 52;
+inline constexpr int kECONNABORTED = 53;
+inline constexpr int kECONNRESET = 54;
+inline constexpr int kENOBUFS = 55;
+inline constexpr int kEISCONN = 56;
+inline constexpr int kENOTCONN = 57;
+inline constexpr int kESHUTDOWN = 58;
+inline constexpr int kETOOMANYREFS = 59;
+inline constexpr int kETIMEDOUT = 60;
+inline constexpr int kECONNREFUSED = 61;
+inline constexpr int kEHOSTDOWN = 64;
+inline constexpr int kEHOSTUNREACH = 65;
+inline constexpr int kEALREADY = 37;
+inline constexpr int kEINPROGRESS = 36;
+inline constexpr int kESTALE = 70;
+inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
+inline constexpr int kEDQUOT = 69;
+#if defined(__APPLE__)
+// Darwin/macOS extended errno values.
+inline constexpr int kENOMSG = 91;
+inline constexpr int kENODATA = 96;
+inline constexpr int kETIME = 101;
+inline constexpr int kEBADMSG = 94;
+inline constexpr int kEOVERFLOW = 84;
+inline constexpr int kEILSEQ = 92;
+inline constexpr int kEOPNOTSUPP = 102;
+inline constexpr int kENOTSUP = 45;
+inline constexpr int kECANCELED = 89;
+inline constexpr int kEOWNERDEAD = 105;
+inline constexpr int kENOTRECOVERABLE = 104;
+#elif defined(__FreeBSD__)
+// FreeBSD extended errno values.
+inline constexpr int kENOMSG = 83;
+inline constexpr int kENODATA = -1;
+inline constexpr int kETIME = -1;
+inline constexpr int kEBADMSG = 89;
+inline constexpr int kEOVERFLOW = 84;
+inline constexpr int kEILSEQ = 86;
+inline constexpr int kEOPNOTSUPP = 45;
+inline constexpr int kENOTSUP = 45;
+inline constexpr int kECANCELED = 85;
+inline constexpr int kEOWNERDEAD = 96;
+inline constexpr int kENOTRECOVERABLE = 95;
+#elif defined(__DragonFly__)
+// DragonFly BSD extended errno values.
+inline constexpr int kENOMSG = 83;
+inline constexpr int kENODATA = -1;
+inline constexpr int kETIME = -1;
+inline constexpr int kEBADMSG = 89;
+inline constexpr int kEOVERFLOW = 84;
+inline constexpr int kEILSEQ = 86;
+inline constexpr int kEOPNOTSUPP = 45;
+inline constexpr int kENOTSUP = 45;
+inline constexpr int kECANCELED = 85;
+inline constexpr int kEOWNERDEAD = 95;
+inline constexpr int kENOTRECOVERABLE = 94;
+#elif defined(__NetBSD__)
+// NetBSD extended errno values.
+inline constexpr int kENOMSG = 83;
+inline constexpr int kENODATA = 89;
+inline constexpr int kETIME = 92;
+inline constexpr int kEBADMSG = 88;
+inline constexpr int kEOVERFLOW = 84;
+inline constexpr int kEILSEQ = 85;
+inline constexpr int kEOPNOTSUPP = 45;
+inline constexpr int kENOTSUP = 86;
+inline constexpr int kECANCELED = 87;
+inline constexpr int kEOWNERDEAD = 97;
+inline constexpr int kENOTRECOVERABLE = 98;
+#else
+// OpenBSD extended errno values.
+inline constexpr int kENOMSG = 90;
+inline constexpr int kENODATA = -1;
+inline constexpr int kETIME = -1;
+inline constexpr int kEBADMSG = 92;
+inline constexpr int kEOVERFLOW = 87;
+inline constexpr int kEILSEQ = 84;
+inline constexpr int kEOPNOTSUPP = 45;
+inline constexpr int kENOTSUP = 91;
+inline constexpr int kECANCELED = 88;
+inline constexpr int kEOWNERDEAD = 94;
+inline constexpr int kENOTRECOVERABLE = 93;
+#endif
 #elif !defined(_WIN32)
+// Unknown non-Windows freestanding fallback: Linux/musl-like values.
 inline constexpr int kEPERM = 1;
 inline constexpr int kENOENT = 2;
 inline constexpr int kESRCH = 3;
@@ -305,6 +749,80 @@ inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
 inline constexpr int kEDQUOT = 122;
 inline constexpr int kEOWNERDEAD = 130;
 inline constexpr int kENOTRECOVERABLE = 131;
+#endif
+
+#if defined(__linux__) && !defined(_WIN32)
+static_assert(kEAGAIN == 11 && kEWOULDBLOCK == 11 && kEINPROGRESS == 115 &&
+              kECONNREFUSED == 111 && kEADDRINUSE == 98 &&
+              kETIMEDOUT == 110 && kENOTEMPTY == 39 && kEOPNOTSUPP == 95 &&
+              kEDEADLK == 35,
+              "Linux errno ABI mismatch");
+#elif defined(__APPLE__) && !defined(_WIN32)
+static_assert(kEAGAIN == 35 && kEWOULDBLOCK == 35 && kEINPROGRESS == 36 &&
+              kECONNREFUSED == 61 && kEADDRINUSE == 48 &&
+              kETIMEDOUT == 60 && kENOTEMPTY == 66 && kENOTSUP == 45 &&
+              (kEOPNOTSUPP == 45 || kEOPNOTSUPP == 102) && kEDEADLK == 11,
+              "Darwin errno ABI mismatch");
+#elif defined(__EMSCRIPTEN__) && !defined(_WIN32)
+static_assert(kEAGAIN == 6 && kEWOULDBLOCK == 6 && kEDEADLK == 16 &&
+              kEDEADLOCK == 16 && kENOTEMPTY == 55 && kENOTSOCK == 57 &&
+              kEOPNOTSUPP == 138 && kENOTSUP == 138 &&
+              kEADDRINUSE == 3 && kETIMEDOUT == 73 &&
+              kECONNREFUSED == 14 && kEINPROGRESS == 26 &&
+              kENODATA == 116 && kETIME == 117 &&
+              kESOCKTNOSUPPORT == 137 && kEPFNOSUPPORT == 139 &&
+              kESHUTDOWN == 140 && kETOOMANYREFS == 141 &&
+              kEHOSTDOWN == 142 && kEDQUOT == 19 &&
+              kECANCELED == 11 && kEOWNERDEAD == 62 &&
+              kENOTRECOVERABLE == 56,
+              "Emscripten errno ABI mismatch");
+#elif (defined(__WASI__) || defined(__wasi__) || defined(__wasip1__)) && \
+    !defined(_WIN32)
+static_assert(kEAGAIN == 6 && kEWOULDBLOCK == 6 && kEDEADLK == 16 &&
+              kEDEADLOCK == 16 && kENOTEMPTY == 55 && kENOTSOCK == 57 &&
+              kEOPNOTSUPP == 58 && kENOTSUP == 58 &&
+              kEADDRINUSE == 3 && kETIMEDOUT == 73 &&
+              kECONNREFUSED == 14 && kEINPROGRESS == 26 &&
+              kENODATA == -1 && kETIME == -1 &&
+              kESOCKTNOSUPPORT == -1 && kEPFNOSUPPORT == -1 &&
+              kESHUTDOWN == -1 && kETOOMANYREFS == -1 &&
+              kEHOSTDOWN == -1 && kEDQUOT == 19 &&
+              kECANCELED == 11 && kEOWNERDEAD == 62 &&
+              kENOTRECOVERABLE == 56,
+              "WASI errno ABI mismatch");
+#elif defined(__FreeBSD__) && !defined(_WIN32)
+static_assert(kEAGAIN == 35 && kEWOULDBLOCK == 35 && kEINPROGRESS == 36 &&
+              kECONNREFUSED == 61 && kEADDRINUSE == 48 &&
+              kETIMEDOUT == 60 && kENOTEMPTY == 66 && kENOTSUP == 45 &&
+              kEOPNOTSUPP == 45 && kEDEADLK == 11 && kENOMSG == 83 &&
+              kEOVERFLOW == 84 && kECANCELED == 85 && kEILSEQ == 86 &&
+              kEBADMSG == 89 && kENOTRECOVERABLE == 95 && kEOWNERDEAD == 96,
+              "FreeBSD errno ABI mismatch");
+#elif defined(__DragonFly__) && !defined(_WIN32)
+static_assert(kEAGAIN == 35 && kEWOULDBLOCK == 35 && kEINPROGRESS == 36 &&
+              kECONNREFUSED == 61 && kEADDRINUSE == 48 &&
+              kETIMEDOUT == 60 && kENOTEMPTY == 66 && kENOTSUP == 45 &&
+              kEOPNOTSUPP == 45 && kEDEADLK == 11 && kENOMSG == 83 &&
+              kEOVERFLOW == 84 && kECANCELED == 85 && kEILSEQ == 86 &&
+              kEBADMSG == 89 && kENOTRECOVERABLE == 94 && kEOWNERDEAD == 95,
+              "DragonFly BSD errno ABI mismatch");
+#elif defined(__NetBSD__) && !defined(_WIN32)
+static_assert(kEAGAIN == 35 && kEWOULDBLOCK == 35 && kEINPROGRESS == 36 &&
+              kECONNREFUSED == 61 && kEADDRINUSE == 48 &&
+              kETIMEDOUT == 60 && kENOTEMPTY == 66 && kENOTSUP == 86 &&
+              kEOPNOTSUPP == 45 && kEDEADLK == 11 && kENOMSG == 83 &&
+              kEOVERFLOW == 84 && kEILSEQ == 85 && kECANCELED == 87 &&
+              kEBADMSG == 88 && kENODATA == 89 && kETIME == 92 &&
+              kEOWNERDEAD == 97 && kENOTRECOVERABLE == 98,
+              "NetBSD errno ABI mismatch");
+#elif defined(__OpenBSD__) && !defined(_WIN32)
+static_assert(kEAGAIN == 35 && kEWOULDBLOCK == 35 && kEINPROGRESS == 36 &&
+              kECONNREFUSED == 61 && kEADDRINUSE == 48 &&
+              kETIMEDOUT == 60 && kENOTEMPTY == 66 && kENOTSUP == 91 &&
+              kEOPNOTSUPP == 45 && kEDEADLK == 11 && kEOVERFLOW == 87 &&
+              kEILSEQ == 84 && kECANCELED == 88 && kENOMSG == 90 &&
+              kEBADMSG == 92 && kENOTRECOVERABLE == 93 && kEOWNERDEAD == 94,
+              "OpenBSD errno ABI mismatch");
 #endif
 
 #if !defined(_WIN32)
@@ -734,6 +1252,8 @@ inline int& Errno() noexcept { return *_errno(); }
       defined(__OpenBSD__) || defined(__DragonFly__)
 extern "C" int* __error() noexcept;
 inline int& Errno() noexcept { return *__error(); }
+#  elif FTL_SYS_HAS_ERRNO
+inline int& Errno() noexcept { return errno; }
 #  elif !defined(FTL_SYS_FREESTANDING)
 extern "C" int* __errno_location() noexcept;
 inline int& Errno() noexcept { return *__errno_location(); }

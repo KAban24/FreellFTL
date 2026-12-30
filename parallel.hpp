@@ -92,7 +92,13 @@ struct ParallelOptions {
     // 0 выводит размер элемента из перегрузок span/указателя; перегрузка
     // только с count считает элемент байтовым индексом.
     u32 elementBytes = 0;
-    usize minParallelCount = 256;
+    // Ranges below this count run inline without scheduler dispatch. 4096 keeps
+    // cheap element callbacks off the queue/wake path; pass a smaller threshold
+    // (for example 256 or 1) when callbacks are expensive and medium arrays
+    // should still use worker threads.
+    // Диапазоны меньше порога выполняются inline без отправки в планировщик;
+    // для тяжёлых callback'ов на средних массивах уменьши порог (например 256/1).
+    usize minParallelCount = 4096;
     u32 maxChunksPerParticipant = 4;
 };
 
@@ -236,8 +242,32 @@ inline void WarnNestedWait(const ftl::SourceLocation& loc) noexcept {
          loc);
 }
 
+inline bool ShouldWarnSmallArrayAt(const ftl::SourceLocation& loc) noexcept {
+    struct Site {
+        const char* file;
+        u32 line;
+        u32 column;
+    };
+    static thread_local Site sites[64] = {};
+    const u32 line = static_cast<u32>(loc.line());
+    const u32 column = static_cast<u32>(loc.column());
+    const u32 index = (line * 2654435761u + column * 40503u) & 63u;
+    Site& entry = sites[index];
+    if (entry.file == loc.file_name() && entry.line == line &&
+        entry.column == column) {
+        return false;
+    }
+    entry.file = loc.file_name();
+    entry.line = line;
+    entry.column = column;
+    return true;
+}
+
 inline void WarnSmallArray(usize count, const ftl::SourceLocation& loc) noexcept {
     if constexpr (kParallelChecks) {
+        if (!ShouldWarnSmallArrayAt(loc)) {
+            return;
+        }
         char messageEn[192];
         char messageRu[224];
         ftl::fmt::TextBuilder english(messageEn, sizeof(messageEn));

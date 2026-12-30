@@ -1020,6 +1020,32 @@ inline void CopyBackwardAvx2(Byte* dst, const Byte* src, Size count) noexcept {
         CopyUpTo32(dst + count - head, src + count - head, head);
         i = count - head;
     }
+    for (; i >= 256; i -= 256) {
+        const __m256i v0 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 256));
+        const __m256i v1 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 224));
+        const __m256i v2 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 192));
+        const __m256i v3 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 160));
+        const __m256i v4 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 128));
+        const __m256i v5 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 96));
+        const __m256i v6 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 64));
+        const __m256i v7 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i - 32));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 256), v0);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 224), v1);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 192), v2);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 160), v3);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 128), v4);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 96), v5);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 64), v6);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i - 32), v7);
+    }
     for (; i >= 128; i -= 128) {
         const __m256i v0 = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(src + i - 128));

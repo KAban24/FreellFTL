@@ -1,16 +1,16 @@
-# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.1)
+# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.2)
 
 [![CI](https://github.com/KAban24/FTL/actions/workflows/ci.yml/badge.svg)](https://github.com/KAban24/FTL/actions/workflows/ci.yml)
 [![Docs — GitHub Pages](https://img.shields.io/badge/docs-GitHub%20Pages-9ccc65?style=flat-square)](https://kaban24.github.io/FTL/)
 [![License — Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square)](#)
-[![Beta](https://img.shields.io/badge/status-beta%20v0.6.1--beta-orange?style=flat-square)](#status-and-limitations)
+[![Beta](https://img.shields.io/badge/status-beta%20v0.6.2--beta-orange?style=flat-square)](#status-and-limitations)
 
 **Documentation: [kaban24.github.io/FTL](https://kaban24.github.io/FTL/)** — 92-page bilingual EN/RU manual (API, benchmarks, 3D lab, roadmap, community, Telegram DM [@kaban2402](https://t.me/kaban2402)).
 
 **C++20 low-level runtime, safety framework, highload networking and engine tooling — without STL, CRT, exceptions, RTTI or virtual dispatch in library and application code.**
 
-`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.1-beta** · Linux x86-64 usermode verified · Windows x86-64 (MinGW-w64) compile-verified
+`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.2-beta** · Linux x86-64 usermode verified · Windows x86-64 (MinGW-w64) compile-verified + Wine 11.23 compatibility probe (not native Windows)
 
 FTL is a self-contained C++20 library for systems, network services, real-time/embedded and engine-adjacent code. It has **two release paths**:
 
@@ -37,7 +37,7 @@ Naming convention for FTL releases: first word lowercase, subsequent words camel
 - **No STL / no CRT in library and application code.** Zero `std::` and zero C++ standard headers outside `Tests/` and the opt-in boundary adapter `Bridge/StlBridge.hpp`; own FTL replacements (`traits.hpp`, `utility.hpp`, `limits.hpp`, `placement.hpp`, `atomic.hpp`, `source_location.hpp`, `concepts.hpp`, `cstr.hpp`, `fmt.hpp`, `sys.hpp`). `Tests/audit_no_stl.sh` enforces it and compiles a freestanding core object with zero undefined libc symbols.
 - **Three named safety tiers + automatic build-config behavior.** `SF_SAFETY_LEVEL_LIGHT`, `SF_SAFETY_LEVEL_MEDIUM` (default), `SF_SAFETY_LEVEL_HARD`. Debug builds stop at the fault with a bilingual diagnostic and `ftl::Trap()`; Release builds stay alive with soft containment (log EN/RU, `false`, thread-local out-of-bounds sink, ignored double-free).
 - **Contract engine (`contract.hpp`).** `FTL_CONTRACT`, precondition/postcondition/invariant/bounds/null/overflow/alignment/range/no-overlap/finite/thread-owner/canary/liveness macros, `FTL_CHECKED_INDEX`, hooks and rate filter, bilingual format `file:line:col: error: [FTL-CONT-XX] EN: ... | RU: ... | expr: ... | FIX: ...`.
-- **Highload/Reactors:** measured **~0.95–1.0M RPS at C1K** and **~0.73–0.76M RPS at 10,000 concurrent connections** with 8 workers on one noisy host; fastest at C1K epoll, C10K epoll/io_uring close within noise. See table and caveats.
+- **Highload/Reactors:** core reactor/highload HTTP keep-alive on one noisy host: separate-process BenchNetScale reaches **2.96M RPS** (epoll) / **3.23M RPS** (io_uring) at 2 workers, 4 client threads, 128 connections, pipeline 8 vs Boost.Asio 2.52M (1.17× / 1.28×), and is at noisy parity at 4/8/16 workers (up to ~21.0M RPS at 16w/8ct/512c/p32). The 1.5× over Asio target was not reached; max measured edge is ~1.28× at 2w/p8 io_uring. Historical 2026-12-30 same-process ReactorBench reached ~0.95M RPS C1K and ~0.73M RPS C10K with 8 workers. See tables and caveats.
 - **Complete math/parallel layer.** Core OOP concurrency: `ftl::mt::pool`, `ftl::mt::slice`, `ThreadPool` + free `parallelFor`/`parallelReduce`, lock-free atomic `Counter`/`Flag`, `Channel<T>`, locked `mt::vector` with `edit`/`view` and `sort::basic`; plus SF `ParallelFor` Static/Dynamic/Guided, `ParallelReduce`, `TaskGroup`, `Pipeline<T>`, `ThreadLocal<T>`, `Scheduler`. Math: vectors/matrices/quaternions/dual quaternions, geometry, ray tests, PBR, noise, XPBD, explicit `scalar`/`avx2`/`Simd` dispatch (AVX2 max 256-bit, scalar tails).
 - **Verified cryptography (experimental status).** 172,304 checks against official RFC/NIST/official vectors for SHA-2/3/SHAKE, BLAKE2/3, HMAC/HKDF/PBKDF2, Argon2, ChaCha20/Poly1305/XChaCha20, AES-CTR/GCM/SIV, ASCON, SipHash, Threefish, Base64/hex; constant-time tag/secret comparison; optimization-resistant secure wipe. See [`CRYPTO_AUDIT.md`](CRYPTO_AUDIT.md) — **not externally audited, not production TLS**.
 - **Practical utilities.** `random.hpp` (`ftl::random<T>` typed fluent generator + low-level `ftl::rng::Random`, xoshiro256**, unbiased ranges, distributions, OS-seeded secrets/tokens/UUIDv4), `convert.hpp` (checked string ↔ int/float/bool/hex), `time.hpp` (`ftl::time::sleep::nano(100)`, hybrid sleep), `nt.hpp` raw native OS layer, `os/` abstraction, console, filesystem, mmap, Linux kernel module demo.
@@ -372,14 +372,28 @@ bool ServeDemo() {
 
 - **OOP server surface:** `Server<Handler>` aliases `HighloadServer<Handler, BestReactorBackend>`, and `makeServer<Handler>()` returns a default-configured instance. `server.set` is a non-copyable `ServerSettings` proxy bound to the server's `ServerConfig`: fluent lowercase setters (`address`, `port`, `workers`, `backlog`, `maxConnections`, `bufferBlockSize`, `bufferBlocks`, `buffer`, `maxInput`, `maxOutput`, `headerTimeoutMs`, `bodyTimeoutMs`, `readTimeoutMs`, `writeTimeoutMs`, `processingTimeoutMs`, `idleTimeoutMs`, `slowlorisTimeoutMs`, `keepAlive`, `reusePort`, `tcpNoDelay`, `frameCodec`, `maxFramePayload`, `context`, `listenIpv4`, `listenIpv6`) return the proxy; `value()`, `apply`, `reset`, `valid` inspect/copy/reset/validate it. Changes take effect on the next `start()`; Pascal `Start`/`Stop`/`IsRunning`/`Port`/`Config`/`Stats` remain available alongside lowercase `start`/`stop`/`shutdown`/`running`/`port`/`workerCount`/`workers`/`config`/`stats`/`backendName`/`wakeWorker`/`wakeAll`.
 - **Connections and packets:** `Connection` keeps pooled zero-copy `AcquireOutput`/`CommitOutput` and adds lowercase `send`, `sendFrame`, `close`, `closeAfterWrite`, `closeNow`, `id`, `open`, `isOpen`, `workerId` (Pascal `Send`/`SendFrame`/`Close`/`MarkRequestComplete` still work). `PacketBuilder` is a move-only builder with typed writes (`type`, `flags`, `maxPayload`, `endian`, `u8`/`u16`/`u32`/`u64`, `i16`/`i32`/`i64`, `varU64`, `payload`, `bytes`, `cstr`, `text`, `add<T>`, `lengthPrefixed`), `clear`/`reset`/`reserve`, views (`data`, `size`, `empty`, `encodedSize`, `ok`, `error`), `encode` into a caller buffer, and `send`/`sendRaw` through a `Connection` frame codec.
-- **Backends:** `EpollBackend` (Linux primary), `IoUringBackend` (Linux, hash-table + free-list readiness rearm), `KqueueBackend` (BSD/macOS guarded), `PollBackend`/`SelectBackend` fallback. `DetectBestBackend()` and `BestReactorBackend` choose at compile time + runtime fallback. `Reactor<Backend>` remains available directly.
+- **Backends:** `EpollBackend` (Linux primary; packed `RawEvent`), `IoUringBackend` (Linux; `SINGLE_ISSUER`/`DEFER_TASKRUN`/deferred rearm), `KqueueBackend` (BSD/macOS guarded; filter cache/wake fixes), `PollBackend`/`SelectBackend` fallback. Core `core/reactor.hpp`/`core/network.hpp` carry the async io_uring completion path (`kAsyncIo`, `HighloadWorker::RunAsync`, generation tokens, accept slots, fallback to readiness); the root SF `reactor.hpp`/`network.hpp` mirror is readiness-only and does not contain the async completion path. `core/reactor_iocp.hpp` is a standalone experimental IOCP completion backend not integrated into `HighloadWorker`. Windows `SelectBackend` uses Winsock `select`, one worker, max 2046 connections/worker and a wake UDP pair; it is functional under MinGW/Wine. `SetExclusiveAddressUse`/`SO_EXCLUSIVEADDRUSE` policy means `reusePort` on Windows returns `NotSupported` (POSIX reuse preserved). Max connections are clamped by `CapacityValue()-1`. `DetectBestBackend()` and `BestReactorBackend` choose at compile time + runtime fallback. `Reactor<Backend>` remains available directly.
+- **Core reactor hot-path work:** hot/cold `Connection` layout ≤256 B, per-event cached `FastNowNs`, one `recv` per visit, `sendmsg`/`writev` batching up to 16 iovecs, direct send when output is empty, batched atomic request counters, keep-alive/slowloris fast paths, POSIX `accept4`/nonblocking sockets and direct `::send`/`::recv`, bounded `Address::Format` `ipLength` loop. Core `ftl::string` stays 16 B with no ABI/layout change after a squeeze pass (single-`ctz` inline size decode, one 8-byte store for integers <10000, single-multiply small-word hash, `FingerprintByte` bits 13..19, inline append 9..15 restored).
 - **Thread-per-core:** each worker creates its own `SO_REUSEPORT` listener, its own `Reactor`, eventfd wake path, timer heap, connection slots, buffer pool and output queue; no shared work queue or locks between cores. Per-worker/aggregate atomic stats via `Stats()`/`WorkerStatsFor()`.
 - **Built-in server behavior:** keep-alive, header/body/read/write/processing/idle/slowloris deadlines (timer heap, not fixed polling), input/output limits, bounded buffer pool backpressure, `FrameDecoder` zero-copy `FrameView` payloads, pooled `Send`/`SendFrame`/`AcquireOutput`/`CommitOutput`.
 - `site/server.cpp` runs on this facade (HTTP/1.1 static docs site with ETag/304, traversal protection, slowloris 1.5 s timeout, 503 drain, graceful SIGINT/SIGTERM, workers=1 or 4).
 
-### Reactor/highload benchmark (fresh final run)
+### Scalable network benchmark (BenchNetScale, 2026-12-31)
 
-Host: one noisy 24-thread AMD Ryzen 9 7845HX machine, loopback, client and server in the same process, 8 client threads, 3 s per case, keep-alive small request, 1 outstanding request per connection, all backends native (`fallback=0`). Numbers are indicative for this configuration, not a hardware limit; run-to-run variation on this host is roughly ±5–10% (an earlier run on the same setup reached 1.00M RPS at C1K and 755k RPS at C10K).
+Separate server and client processes over loopback, HTTP keep-alive, byte-wise response validation and checksum, idle check, CPU accounting, 3×1500 ms trials per configuration (2 trials for 16w io_uring where noted), 0 errors, response checksum `0x7a4f9eebdb6f59ef`, idle 0%. Same noisy 24-thread AMD Ryzen 9 7845HX host; loopback and a busy client thread (client CPU ~230–560%) mean these are not hardware limits and not a production deployment claim. FTL epoll/io_uring vs pipeline-safe Boost.Asio:
+
+| Config (workers / clients / connections / pipeline) | FTL epoll RPS | Asio RPS | FTL vs Asio | FTL io_uring RPS | io_uring vs Asio |
+|---|---:|---:|---:|---:|---:|
+| 2w / 4ct / 128c / p8 | 2,957,301 | 2,522,912 | **1.17×** | **3,231,995** (min 3,221,403, max 3,338,235) | **1.28×** |
+| 4w / 4ct / 128c / p4 | 1,979,216 | 1,986,624 | 0.996× (Asio +0.4%, parity) | — | — |
+| 8w / 8ct / 1024c / p1 | 889,420 | 878,046 | 1.013× (FTL +1.3%, parity) | — | — |
+| 16w / 8ct / 512c / p32 | 21,022,656 | 20,828,757 | 1.009× (FTL +0.9%, parity) | 20,874,698 (2×1500 ms) | parity (~20.83M) |
+
+2w/p8 detail: epoll p50/p99 305.67/669.74 µs, server/client CPU 125.2%/229.7%; io_uring p50/p99 287.87/524.03 µs, CPU 118.4%/246.8%; Asio p50/p99 386.10/654.48 µs, CPU 131.5%/221.7%. The 1.5× target over Asio was **not** reached; maximum measured edge is ~1.28× at 2w/p8 io_uring while the 2.5–3.3M RPS target was reached. Limitations: loopback same-host measurement; root SF async path is not mirrored (core-only async io_uring completion); Windows Select is single-worker and not comparable; experimental IOCP backend is unintegrated. Reproduce with `Tools/run_net_scale.sh`.
+
+### Historical same-process ReactorBench (recorded 2026-12-30, full SF build)
+
+Historical record only (not the current scalable-network result): one noisy 24-thread AMD Ryzen 9 7845HX machine, loopback, client and server in the same process, 8 client threads, 3 s per case, keep-alive small request, 1 outstanding request per connection, all backends native (`fallback=0`). Numbers are indicative for this configuration, not a hardware limit; run-to-run variation on this host is roughly ±5–10% (an earlier run on the same setup reached 1.00M RPS at C1K and 755k RPS at C10K).
 
 | Case | Connections | Backend / workers | RPS | p50 | p99 | p999 | RSS | CPU |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
@@ -391,7 +405,7 @@ Host: one noisy 24-thread AMD Ryzen 9 7845HX machine, loopback, client and serve
 | C10K, all workers | 10000/10000 | io_uring / 8 | 726,902 | 13,650 µs | 17,139 µs | 19,184 µs | 45.0 MB | 939% |
 | C10K, all workers (best) | 10000/10000 | io_uring / 8 | 722,668 | 13,739 µs | 17,265 µs | 20,500 µs | 44.9 MB | 936% |
 
-C1K all-workers may include a loopback/client-side contribution; `poll`/`select` fallbacks are capacity-limited (`PollBackend<1024>`, `FD_SETSIZE`). See `Tests/HighloadTest.cpp` and `Tests/ReactorBench.cpp`.
+C1K all-workers may include a loopback/client-side contribution; `poll`/`select` fallbacks are capacity-limited (`PollBackend<1024>`, `FD_SETSIZE`). See `Tests/HighloadTest.cpp`, `Tests/ReactorBench.cpp` and `Tests/Bench/BenchNetScale.cpp`.
 
 ---
 
@@ -489,9 +503,9 @@ Current `FrameworkBench` run (GCC 16.2.1 Release, single noisy host): SSO 15-cha
 | `vector<int>` insert/erase at front (64K elems ×512) | 66.8k GB/s* | `std::vector` 59.6k GB/s* | **1.12×** |
 | `string` copy ctor (15 B / 4 KiB / 64 KiB) | 17.6 / 102.4 / 72.0 GB/s | `std::string` 3.6 / 99.7 / 69.7 GB/s | **4.92× / 1.03× / 1.03×** |
 | `string` copy ctor (16 B / 64 B heap) | 1.27 / 5.07 GB/s | `std::string` 1.66 / 6.67 GB/s | 0.77× / 0.76× |
-| `string` empty + append 13 B inline | 9.82 GB/s | `std::string` 12.33 GB/s | 0.80× |
+| `string` empty + append 13 B inline (9..15 fast path) | ~24.1 GB/s (one run) | `std::string` ~15.2 GB/s | **1.57–1.66×** |
 
-\*`vec_shift` normalizes by the nominal bytes moved per operation; the useful number is the **1.12×** time ratio. Honest note: small heap-string copies and `FindByte` on medium/large buffers remain slower than libstdc++/glibc; raw copy/fill/move, vector bulk copies/shifts, SSO string copy and inline append are faster or at parity. Host noisy; re-run `copy_bench` locally.
+\*`vec_shift` normalizes by the nominal bytes moved per operation; the useful number is the **1.12×** time ratio. Honest note: small heap-string copies and `FindByte` on medium/large buffers remain slower than libstdc++/glibc; raw copy/fill/move, vector bulk copies/shifts, SSO string copy and inline append are faster or at parity. The 13 B inline append row is refreshed after the 16 B `ftl::string` squeeze (no ABI/layout change: single-`ctz` inline size, <10000 one-store decimal write, single-multiply small-word hash, `FingerprintByte` bits 13..19, append 9..15 fast path restored; range 1.57–1.66× vs `std::string` across runs). Host noisy; re-run `copy_bench` locally.
 
 ### Core containers vs STL (`TortureCompare`)
 
@@ -510,11 +524,13 @@ GCC 12.2.0 container run after review fixes (`-O3 -DNDEBUG`, 5 trials, same chec
 
 `vector_churn_48b` also exposed a 4K store-to-load aliasing pathology in the `-Os` path: small-segment data starts at page offset `0x40`, while the 80-byte `MtLargeHeader` placed large data at `0x50`, making `rep movsl` relocation loops ~6× slower. The header is now 128-byte aligned to avoid that page-offset collision.
 
-### Extreme suite: 33 workloads (`Tests/Bench/`, v0.5.2)
+### Extreme suite: 33-case historical table (`Tests/Bench/`, v0.5.2) + final 34-case core run (2026-12-31)
 
-Host: AMD Ryzen 9 7845HX, Linux x86-64, GCC 16.2.1 / Clang 23.1.6, `-O3 -DNDEBUG`, strict warnings, 7 trials, pinned CPU 23, one noisy host. Ratio = STL median ÷ FTL median (>1 = FTL faster). Both sides get identical inputs/RNG/logical work and must produce bit-identical checksums and `ops`; FTL/STL trial order alternates each trial (ABBA).
+Final core run (`extreme_bench_core --trials 15`, 34 cases, checksums OK, threshold PASS): **33/34 wins**, geomean **1.540×**, arithmetic mean **1.668×**, min **0.984×** (`drv_bitmap_page_alloc`), max **4.330×**, min-based 0.985×. Honest parity/loss cases: `drv_bitmap_page_alloc` 0.984×, `drv_irq_safe_log` 1.001×, `torture_cache_murder` 1.002×, `torture_vector_churn_nontrivial` 1.023×, `torture_hash_random_churn` 1.061×, `hl_rate_limiter_sliding` 1.059×. Average ~1.54× overall, not 2×; near-parity controls are reported as measured.
 
-Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_ring` and `hft_mpsc_ring` (suite is now 34 cases); its numbers are kept as the historical record of that run.
+Historical table below: Host AMD Ryzen 9 7845HX, Linux x86-64, GCC 16.2.1 / Clang 23.1.6, `-O3 -DNDEBUG`, strict warnings, 7 trials, pinned CPU 23, one noisy host. Ratio = STL median ÷ FTL median (>1 = FTL faster). Both sides get identical inputs/RNG/logical work and must produce bit-identical checksums and `ops`; FTL/STL trial order alternates each trial (ABBA).
+
+Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_ring` and `hft_mpsc_ring` (suite is now 34 cases); its numbers are kept as the historical 33-case record of that run.
 
 | Case | GCC ns/op FTL / STL / × | Clang ns/op FTL / STL / × |
 |---|---:|---:|
@@ -552,7 +568,7 @@ Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_r
 | `torture_alloc_fragmentation` | 12.247 / 16.332 / 1.334× | 13.664 / 17.520 / 1.282× |
 | `torture_sf_matrix` | 11.537 / 23.196 / 2.011× | 13.880 / 23.705 / 1.708× |
 
-- **Summary:** GCC O3 arithmetic mean **1.579×**, geomean **1.465×**, wins 30/33, max 4.203×, min 0.935× (`hft_spsc_mpsc_ring`, atomic parity control). Clang O3 mean **1.504×**, geomean **1.426×**, wins 29/33, max 3.356× (`torture_sort_adversarial`), min 0.946×. GCC `-O3 -flto` mean **1.590×** / geomean 1.476×. Size builds: GCC `-Os -flto` mean **1.507×** / geomean 1.399×; Clang `-Oz -flto` mean **1.667×** / geomean 1.493×.
+- **Historical 33-case summary (2026-12-21):** GCC O3 arithmetic mean **1.579×**, geomean **1.465×**, wins 30/33, max 4.203×, min 0.935× (`hft_spsc_mpsc_ring`, atomic parity control). Clang O3 mean **1.504×**, geomean **1.426×**, wins 29/33, max 3.356× (`torture_sort_adversarial`), min 0.946×. GCC `-O3 -flto` mean **1.590×** / geomean 1.476×. Size builds: GCC `-Os -flto` mean **1.507×** / geomean 1.399×; Clang `-Oz -flto` mean **1.667×** / geomean 1.493×. The final 34-case core rerun above supersedes these for current claims.
 - **SF tiers:** GCC LIGHT mean 1.557×, MEDIUM 1.547×, HARD 1.560× (wins 29/30/29); Clang HARD 1.468× (wins 29/33). HARD `torture_sf_matrix` is 0.397× GCC / 0.429× Clang: expected cost of Hard checks vs unchecked STL, while core and LIGHT/MEDIUM win that case 1.7–2.0×.
 - **Honest near-parity controls:** lock-free rings, mutex contention, cache pointer chase, bitmap, IRQ log and wire codec do the same atomic/memory work on both sides and land around 0.95–1.05× depending on host noise; individual reruns of `hft_l2_l3_orderbook`/`torture_cache_murder` can swing across 1.0×. No artificial work is added to either side. The strict freestanding codec is 1.029× Clang / 1.388× GCC (compiler inlining difference, reported separately).
 - **Fairness notes:** STL references are idiomatic (`std::sort`, `std::unordered_map`, plain loops). FTL's public API contributes the integral `ftl::Sort` MSD/LSD radix fast path; for HFT/Gfx hot loops the SIMD kernels (`HasAvx2()` runtime dispatch, SSE2/scalar fallback in `Tests/Bench/BenchGfx.cpp`) are benchmark-local hand-vectorized reference paths, not calls to a public FTL SIMD API. `gui_layout_dirty_tree` uses the same implicit ternary tree representation on both sides. Where parity matters both sides share the same approach: generic JSON parser, slicing-by-8 CRC32, equivalent bitmap/IRQ ordering, direct wire encode/decode, same `std::thread` harness for lock-free ring tests.
@@ -585,22 +601,22 @@ The FTL executable is still larger in raw bytes than the dynamic STL baseline be
 
 `FTL_OPTIMIZE_FOR_SIZE=ON` enables `-Os`/`-Oz` + LTO and appends sections/gc/unwind suppression automatically (CMake compile lines put `-Os` after `-O3`). `ftl::mt` and `ftl::mem` keep runtime-dispatched AVX2 scalar fallbacks under all size flags.
 
-### Parallelism (`ParallelBench`, 24 workers, 10M/100M elements)
+### Parallelism (`ParallelBench`, 24 workers, 10M/100M elements, final 2026-12-31 run)
 
 | Workload | Mode | Speedup |
 |---|---|---:|
-| 10M light | Static / Dynamic / Guided | 2.54× / 2.55× / 3.04× |
-| 10M heavy | Static / Dynamic / Guided | 8.88× / 11.90× / 12.06× |
-| 100M light | Static / Dynamic / Guided | 1.04× / 1.07× / 1.07× |
-| `ParallelSum` 10M / 100M | — | 2.22× / 1.07× |
+| 10M light | Static / Dynamic / Guided | 1.97× / 2.32× / 2.26× |
+| 10M heavy | Static / Dynamic / Guided | 8.78× / 11.91× / 11.36× |
+| 100M light | Static / Dynamic / Guided | 0.92× / 0.94× / 0.91× (memory-bound, honest loss) |
+| `ParallelSum` 10M / 100M | — | 1.60× / 1.03× |
 
-Executor start+stop p50 0.079 ms / p99 0.099 ms; small arrays (1..64 elems) are inline loops (parallel dispatch ~751 ns overhead — use loops/tiny thresholds). Light 100M and reduce saturate on memory/merge; no universal scaling claim.
+Executor start+stop p50 0.072 ms / p99 0.094 ms. Small arrays 1/16/64/512/1024/2048/4095 elements run inline with loop/parallel ratios 1.50/1.50/1.50/1.20/1.11/1.07/1.04; the default `minParallelCount` is 4096 with explicit override, and 4096 elements hits the dispatch cliff (~103× versus inline, queue/wake cost). `FTL-MT-06` warning is deduplicated per call site (1 warning in the benchmark rather than spam). Previous 4-worker run (2026-12-30 historical): heavy 8.88/11.90/12.06×, light 10M 2.54/2.55/3.04×, light 100M 1.04/1.07/1.07×, reduce 2.22/1.07×, default minParallelCount 256, start+stop 0.079/0.099 ms. Light 100M and reduce saturate on memory/merge; no universal scaling claim.
 
 ### Math and algorithms
 
-`MathBench` AVX2 vs scalar: Vec3 normalize **10.01×**, Ray-AABB **5.50×**, Ray-Triangle **3.78×**, PBR **3.43×**, Vec3 cross **3.11×**, Mat4 multiply **2.08×**, transform **1.29×**; dot 0.50× (small kernel overhead), Perlin/fBm ~1.01–1.02× (no AVX2 noise kernel yet).
+`MathBench` final GCC Release, runtime AVX2 vs scalar: Vec3 cross **2.59×**, normalize **9.12×**, transform **1.36×**, Mat4 multiply **2.02×**, Ray-AABB **5.02×**, Ray-Triangle **3.78×**, Perlin2D batch **13.04×**, Fbm2D 4-octave batch **22.20×**, PBR Cook-Torrance **2.94×**; Vec3 dot **1.00×** (GCC L2-bound; Clang earlier measured 3.58×). Perlin2D/Fbm2D 8-lane AVX2 batches are bit-exact with scalar including FMA-contraction builds (`-march=native`/`-mfma`), with scalar fallback; `DotBlocks` contract/self-check tests added. `memory.hpp` uses AVX2 256-byte backward copy for overlapping moves; `hash_map` uses full 64-bit fingerprints and a fast small-string hash; `convert.hpp` adds fast decimal paths; vector copy-assign reuses capacity; allocator/TLS has a fast path.
 
-`AlgorithmsBench` (final run): default integral `ftl::Sort` with in-place MSD radix fast path is **1.36× / 3.88× / 3.24× faster** than `std::sort` at 1k / 10k / 100k elements (`speedup(std/ftl)`, default `Sort` only; custom comparators still use introsort). AVX2 sum **7.61×** vs plain loop (earlier 8.15×).
+`AlgorithmsBench` (final run): default integral `ftl::Sort` uses a stack-LSD radix path for small integral inputs (in-place MSD/LSD radix overall) and is **1.73× / 3.89× / 3.44× faster** than `std::sort` at 1k / 10k / 100k elements (`speedup(std/ftl)`, default `Sort` only; custom comparators use introsort). AVX2 sum **8.03×** vs plain loop.
 
 ### Crypto throughput (`CryptoBench`, final run, GB/s, 64 KiB)
 
@@ -630,6 +646,95 @@ Raw syscalls are not automatically faster: `gettid` 211 vs glibc 227 ns; `mmap/m
 
 ---
 
+## Wine benchmark probe (compatibility only, not native Windows performance)
+
+> **Warning:** this is a compatibility and order-of-magnitude probe, **not a
+> native Windows benchmark**. Wine 11.23 (Staging) runs MinGW-w64 PE binaries on
+> the Linux kernel and translates Win32/NT calls through Wine's
+> ntdll/kernel32/ws2_32 layers. Scheduler, affinity, timers, heap/CRT, Winsock
+> and I/O paths are Linux/Wine, not Windows. Do not cite these numbers as
+> Windows performance; claims about Windows speed require a native Windows
+> runner (MSVC or MinGW on real Windows). Wine cannot replace it.
+
+Probe setup: AMD Ryzen 9 7845HX (12C/24T), Linux x86-64, MinGW-w64 GCC 16.2.1
+C++ (Clang 23.1.8 for C), CMake Release, Wine 11.23 Staging, `WINEDEBUG=-all`.
+Per-target timeouts were 60–300 s; `torture_compare_*` and `extreme_bench*`
+used `--trials 3` (below the reportable minimum of 15), `reactor_bench` used a
+500 ms measurement window. One noisy host; reruns vary (an `extreme_bench_core`
+rerun moved geomean from 1.568× to 1.612×).
+
+| Target | Wine result (exit/status, key numbers) | Note |
+|---|---|---|
+| `framework_bench` | exit 0; 64 B alloc 2.99 vs `new/delete` 17.10 ns; String SSO 5.47 vs 18.03 ns; SHA-256 1 MiB 2313 MB/s; net encode/decode 256 B 1548.51 ns/op | Timer, heap and CRT are Wine/MinGW; mixed CPU + runtime probe |
+| `parallel_bench` | exit 0; 24 workers; heavy 10M dynamic 15.7 ms (11.46× vs single 180.1 ms); light 100M 0.91–0.94× (slower than single) | Small cases show 0/1000 ns clock quantization; not Windows scheduling/affinity |
+| `math_bench` | exit 0; AVX2 backend; Vec3 normalize 1.06 vs 8.77 ns (8.30×); Ray-AABB 1.38 vs 9.59 ns (6.94×); Mat4 2.15 vs 4.18 ns | Pure CPU path; relatively portable, still MinGW codegen and Wine timing |
+| `algorithms_bench` | exit 0; sort 100k 10.71 vs `std::sort` 36.42 ns/elem (3.40×); AVX2 sum 0.0268 vs 0.2133 ns/elem (7.97×) | Pure CPU path; same caveat |
+| `nt_bench` | exit 0; `backend=win32-api platform=Windows`; uncontended mutex 3.44/3.55/4.08 ns (`nt`/`ftl_mt`/`std`); 64 B alloc pair 20.47/4.05/18.60 ns; raw syscall section skipped; `raw_mmap=0.00` | Win32 API path is Wine's implementation over Linux, not the Windows kernel |
+| `allocator_bench` | exit 0; 64 B pair 1.05 vs `malloc` 17.51 ns (16.70×); 1024 B 1.01 vs 56.04 ns; 1 MiB 12.70 vs 11313 ns | `malloc`/CRT/Wine heap affects the baseline; not Windows heap |
+| `reactor_bench 500` | compatibility probe only: `native_backend=select`; epoll/poll/io_uring cases `status=start_failed`; select backend is now functional under MinGW/Wine (single worker, max 2046 conns/worker, wake UDP pair), so probe coverage exists but throughput/cases are not comparable to native | Windows has no epoll/io_uring; Select is single-worker and not comparable; compatibility probe, not a performance result |
+| `mt_bench` | after fix: with CPU pin completed `rc=0`; without pin may exceed the 120–150 s timeout | The earlier crash was a real Windows TLS/FLS use-after-free (`mt.cpp`: raw FLS pointer vs `thread_local` `ThreadCacheSlot` destructor), fixed; `mt_test` passes under Wine. Not a Windows scheduling/perf claim |
+| `copy_bench` | exit 0 (older probe run recorded before the append 9..15 fix; 1 MiB memcpy 48.4 vs 45.6 GB/s, fill 88.3 vs 60.6 GB/s, FindByte 94.9 vs 3.22 GB/s; old 13 B append 0.932 vs 11.621 GB/s is superseded) | Native Linux CopyBench after the inline append 9..15 fast-path restoration: append_13B **1.57–1.66×** vs `std::string`; libc/CRT/Wine timing still not native Windows perf |
+| `crypto_bench` | exit 0; 1 MiB AES-256-GCM seal/open 4.25/4.35 GB/s; AES-128-CTR 10.26 GB/s; BLAKE3 3.52 GB/s; SHA-256 2.27 GB/s | CPU/AVX2 paths work under Wine; still not a Windows claim |
+| `torture_compare_core` | exit 0, 3 trials; hash collision 10.26 ns vs STL 16.71; random churn 20.51 vs 26.56; vector 1.73 vs 2.08; SSO string 72.97 vs 101.30 | Checksums match the STL-side reference |
+| `torture_compare_stl` | exit 0, 3 trials; STL reference run; checksums match | Paired with `torture_compare_core` |
+| `extreme_bench` | exit 0; 34 cases, 3 trials; wins 31/34, geomean 1.582×, arithmetic 1.746×, min 0.562×, max 4.066×, `checksums=OK` | `FTL_BENCH_SF=1`; 3 trials below reportable minimum 15 |
+| `extreme_bench_core` | exit 0; 34 cases, 3 trials; wins 30/34, geomean 1.568×, arithmetic 1.758×, min 0.434×, max 4.130×, `checksums=OK` | Core-only link; historical 3-trial probe below reportable minimum 15; noisy rerun 1.612×; native Linux final 15-trial run is in the extreme section |
+| `math_test` / `math_core_geo_test` | `rc=3`: CHECK failed `MathCoreGeoTest.cpp:1356 sinAcc.MaxAbs <= 2.0e-7` | Wine libm sin accuracy differs from native Linux; both tests pass natively on Linux; compatibility caveat, not a library regression |
+| 13 key test executables (GCC and Clang) | `rc=0`: reactor 90 checks, highload 7267, core_network 5616, net_facade PASS, socket 496, filesystem 448, os_system_io 20954, c_api PASS, mt_test PASS, core_containers PASS, string PASS, allocator PASS, convert_test 646 | Wine 11.23 compatibility only, not native Windows runtime coverage |
+
+MinGW build and direct Wine run:
+
+```sh
+cmake -S . -B build-wine \
+  -DCMAKE_TOOLCHAIN_FILE=/path/to/mingw-toolchain.cmake \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DFTL_BUILD_TESTS=ON -DFTL_BUILD_EXAMPLES=ON -DFTL_BUILD_BENCHMARKS=ON
+cmake --build build-wine --target framework_bench parallel_bench math_bench \
+  algorithms_bench nt_bench allocator_bench reactor_bench mt_bench copy_bench \
+  crypto_bench torture_compare_core torture_compare_stl extreme_bench \
+  extreme_bench_core -j"$(nproc)"
+cp /path/to/mingw/bin/libgcc_s_seh-1.dll /path/to/mingw/bin/libstdc++-6.dll \
+   /path/to/mingw/bin/libwinpthread-1.dll /path/to/mingw/bin/libatomic-1.dll build-wine/
+cd build-wine
+WINEDEBUG=-all timeout 120s wine framework_bench.exe
+```
+
+Or run all targets with timeouts, logs and a TSV summary
+(`build-wine/wine-logs/summary.tsv`):
+
+```sh
+FTL_WINE_BENCH_DIR="$PWD/build-wine" Tools/run_wine_bench.sh
+# optional, if runtime DLLs are not beside the executables:
+# WINEPATH='Z:\path\to\mingw\bin' FTL_WINE_BENCH_DIR="$PWD/build-wine" Tools/run_wine_bench.sh
+```
+
+Reading the probe:
+
+- **Closest to meaningful (still caveated):** pure CPU/container/math/SIMD/crypto
+  paths (`math_bench`, `algorithms_bench`, `crypto_bench`, `copy_bench`,
+  `framework_bench`, `torture_compare_*`, `extreme_bench*`) run mostly in user
+  space with runtime AVX2 dispatch; checksums match. They remain MinGW GCC
+  numbers under Wine's timing/scheduling, with no MSVC codegen or PGO, and are
+  not native Windows measurements.
+- **Least transferable:** OS/syscall/concurrency/network paths. `nt_bench`
+  exercises Wine's `win32-api` layer; `reactor_bench` is a compatibility probe on
+  the functional Windows `SelectBackend` (single worker, not a throughput result);
+  `mt_bench` had a real Windows FLS use-after-free that is now fixed (`mt_test`
+  passes; pinned `mt_bench` completed `rc=0`, unpinned can exceed 120–150 s).
+  `math_test`/`math_core_geo_test` fail under Wine on `sinAcc` tolerance (Wine
+  libm) while passing on native Linux. `parallel_bench` timings reflect Wine's
+  threads/timers on the Linux scheduler, not Windows affinity/thread pools.
+- **Wine verification:** 13/13 key test executables (GCC and Clang) exited `rc=0`:
+  reactor (90 checks), highload (7267), core_network (5616), net_facade, socket
+  (496), filesystem (448), os_system_io (20954), c_api, mt_test, core_containers,
+  string, allocator, convert_test (646).
+- **Not verified here:** native MSVC/Windows build and runtime, macOS, BSD,
+  real Windows Winsock/IOCP/io_uring performance, Windows heap/CRT allocator
+  behavior. Use a native Windows runner before making any Windows performance
+  claim.
+
+---
+
 ## Projects, STL comparison and stress test
 
 ### Console projects on core FTL
@@ -641,9 +746,9 @@ Raw syscalls are not automatically faster: `gettid` 211 vs glibc 227 ns; `mmap/m
 
 ### FTL core vs SF tiers vs STL vs hardened STL (stress)
 
-Full methodology, probes, commands and safety matrix: [`STRESS_REPORT.md`](STRESS_REPORT.md). Four deterministic workloads, GCC 16.2.1 `-O3 -DNDEBUG`, taskset CPU, 7 trials; one noisy host. Rust (`rustc 1.100.1`), Abseil (flat_hash_map/InlinedVector), Boost 1.88 (unordered_flat_map/container::vector), mimalloc and Boost.Asio were added to the comparison on 2026-12-30; see the external-alternatives section below and `STRESS_REPORT.md` section 11.
+Full methodology, probes, commands and safety matrix: [`STRESS_REPORT.md`](STRESS_REPORT.md). Four deterministic workloads, GCC 16.2.1 `-O3 -DNDEBUG`, taskset CPU, 7 trials; one noisy host. Rust (`rustc 1.100.1`), Abseil (flat_hash_map/InlinedVector), Boost 1.88 (unordered_flat_map/container::vector), mimalloc and Boost.Asio were first added to the comparison on 2026-12-30; the final 2026-12-31 rerun is in the external-alternatives section below and `STRESS_REPORT.md` section 11.
 
-Median ns/op (2026-12-20 historical post-optimization pass; the 2026-12-30 rerun is in the external-alternatives section below):
+Median ns/op (2026-12-20 historical post-optimization pass; the final 2026-12-31 rerun and the historical 2026-12-30 matrix are in the external-alternatives section below):
 
 | Variant | entity_sim | command_parse | vector_churn | map_churn |
 |---|---:|---:|---:|---:|
@@ -658,64 +763,68 @@ Median ns/op (2026-12-20 historical post-optimization pass; the 2026-12-30 rerun
 - **FTL core / SF LIGHT** are close; faster than STL release on `entity_sim` (**1.95×/1.92×**) and `map_churn` (**1.73×/1.62×**), at parity on `vector_churn` (4.143/4.213 vs 4.157) and `command_parse` (49.38/48.37 vs 49.54; paired CPU-9 run core 50.68 vs STL 51.64). The previous 1.53× `command_parse` loss is gone; no universal winner — default hashers/container designs differ and ±3% is host noise.
 - **SF cost is workload-dependent:** LIGHT within ~1–7% of core; MEDIUM/HARD add ~1.9–2.6× on allocation/poisoning churn (vector/map), ~8–9% on preallocated entity sim, parity on `command_parse`. SF HARD is faster than STL `_GLIBCXX_DEBUG` on 3/4 workloads (`entity_sim` 46.6 vs 543.3 ns/op = 11.66×, `command_parse` 1.96×, `map_churn` 2.04×) but **slower on `vector_churn`** (9.696 vs 7.652 ns/op = 1.27×) while covering far more bugs.
 - **STL `_GLIBCXX_ASSERTIONS`** is nearly free (~0–5%) but abort-only on libstdc++ container preconditions; no raw-allocation/double-free/numeric tracking. **STL `_GLIBCXX_DEBUG`** costs 1.84–6.46× vs STL release.
-- **Safety matrix (forked probes, Release):** SF LIGHT/MEDIUM/HARD soft-contain vector OOB (log `[FTL-CONT-06]` EN/RU + thread-local sink, vector intact), huge reserve/OOM (`false` + log), map OOM `operator[]` (log + sink); only **HARD** diagnoses raw double-free/invalid SF free (log + ignore, alive); SF Hard Debug traps (`SIGILL`). Core FTL and STL release have silent UB on OOB/double-free/overflow; STL `_GLIBCXX_ASSERTIONS`/debug abort (`SIGABRT`); ASan catches STL heap OOB but **FTL core ASan misses custom mmap-allocator OOB** (no malloc redzones — honest caveat). Missing `find()->` deref still segfaults everywhere non-sanitized. Soft containment is logging + safe fallback, not full memory safety; Rust std was measured on 2026-12-30 with `rustc 1.100.1`; all four stress checksums match FTL/STL exactly.
+- **Safety matrix (forked probes, Release):** SF LIGHT/MEDIUM/HARD soft-contain vector OOB (log `[FTL-CONT-06]` EN/RU + thread-local sink, vector intact), huge reserve/OOM (`false` + log), map OOM `operator[]` (log + sink); only **HARD** diagnoses raw double-free/invalid SF free (log + ignore, alive); SF Hard Debug traps (`SIGILL`). Core FTL and STL release have silent UB on OOB/double-free/overflow; STL `_GLIBCXX_ASSERTIONS`/debug abort (`SIGABRT`); ASan catches STL heap OOB but **FTL core ASan misses custom mmap-allocator OOB** (no malloc redzones — honest caveat). Missing `find()->` deref still segfaults everywhere non-sanitized. Soft containment is logging + safe fallback, not full memory safety; Rust std was measured on 2026-12-31 with `rustc 1.100.1` (2026-12-30 matrix historical); all four stress checksums match FTL/STL exactly.
 
-### External STL alternatives · Abseil, Boost, Rust, mimalloc, Boost.Asio
+### External STL alternatives · Abseil, Boost, Rust, mimalloc, Boost.Asio, BenchNetScale (2026-12-31 final; 2026-12-30 historical)
 
-Measured 2026-12-30 on the same host (AMD Ryzen 9 7845HX, Linux x86-64): `rustc 1.100.1`, Abseil (HEAD snapshot, `absl::flat_hash_map` + `absl::InlinedVector<T, 8>` with its 8-element inline-buffer caveat), Boost 1.88 (`boost::unordered_flat_map` + `boost::container::vector<T>`, no inline buffer; replaces the earlier `small_vector`), `mimalloc` (static build), Boost.Asio 1.88, GCC 16.2.1 `-O3 -DNDEBUG`, 7 trials, `taskset -c 2` for single-thread tables; Asio loopback unpinned, median of 3 repeats per configuration. Every variant uses identical deterministic inputs and must match checksums (`entity_sim 0x5c5f339f720a7864`, `command_parse 0x8066daf0abfd7fed`, `vector_churn 0x175db760ea74ce03`, `map_churn 0xf9f46d5419f065c0`). `Tests/StressCompare.rs` reuses its line/token buffers and writes integers without intermediate `String`s; `STRESS_VARIANT_BOOST` uses `boost::container::vector<T>` and `STRESS_VARIANT_ABSL` uses `absl::InlinedVector<T, 8>`. Reproduce with `Tools/run_external_compare.sh` (deps via `ABSL_PREFIX`, `BOOST_ROOT`, `MIMALLOC_ROOT`, compiler via `CXX`; the script builds/runs every available variant, checks exit codes, `errors=0`, all workloads and checksums, and runs both Asio configurations 3 times each; full commands in `STRESS_REPORT.md` section 11).
+Final run measured 2026-12-31 on the same host (AMD Ryzen 9 7845HX, Linux x86-64): GCC 16.2.1 `-O3 -DNDEBUG`, 7 trials, `taskset -c 2`; `rustc 1.100.1`, Abseil HEAD (`absl::flat_hash_map` + `absl::InlinedVector<T, 8>` with its 8-element inline-buffer caveat), Boost 1.88 (`boost::unordered_flat_map` + `boost::container::vector<T>`, no inline buffer), `mimalloc` static, Boost.Asio 1.88. Every variant uses identical deterministic inputs and matches checksums (`entity_sim 0x5c5f339f720a7864`, `command_parse 0x8066daf0abfd7fed`, `vector_churn 0x175db760ea74ce03`, `map_churn 0xf9f46d5419f065c0`). `Tests/StressCompare.rs` reuses line/token buffers and writes integers without intermediate `String`s. Reproduce with `Tools/run_external_compare.sh` (`ABSL_PREFIX`, `BOOST_ROOT`, `MIMALLOC_ROOT`, compiler via `CXX`; builds/runs every available variant, checksums, and both Asio configurations 3 times each; full commands in `STRESS_REPORT.md` section 11).
 
-Median ns/op (lower is better):
+Median ns/op, final 2026-12-31 (lower is better):
 
 | Workload | FTL core | STL | Abseil | Boost | Rust | FTL ratio vs STL / Abseil / Boost / Rust |
 |---|---:|---:|---:|---:|---:|---|
-| `entity_sim` | 35.76 | 85.70 | 41.55 | **34.92** | 116.19 | 2.40× / 1.16× / 0.98× / 3.25× |
-| `command_parse` | 54.82 | 50.03 | 46.71 | **40.75** | 53.91 | 0.91× / 0.85× / 0.74× / 0.98× |
-| `vector_churn` | **3.98** | 4.36 | 4.57 | 4.30 | 4.19 | 1.10× / 1.15× / 1.08× / 1.05× |
-| `map_churn` | **9.74** | 19.06 | 13.49 | 10.86 | 22.16 | 1.96× / 1.39× / 1.12× / 2.28× |
+| `entity_sim` | **29.23** | 86.67 | 41.31 | 35.07 | 118.07 | 2.97× / 1.41× / 1.20× / 4.04× |
+| `command_parse` | **40.05** | 52.11 | 47.10 | 41.31 | 54.27 | 1.30× / 1.18× / 1.03× / 1.36× |
+| `vector_churn` | **4.06** | 4.25 | 4.59 | 4.38 | 4.14 | 1.05× / 1.13× / 1.08× / 1.02× |
+| `map_churn` | **9.37** | 19.05 | 13.28 | 10.96 | 22.03 | 2.03× / 1.42× / 1.17× / 2.35× |
 
-- **Verdict:** FTL wins `vector_churn` (1.05–1.15×) and `map_churn` (1.12–2.28×) against all four variants; STL, Abseil and Rust are slower on `entity_sim` (FTL 2.40×/1.16×/3.25×), but **Boost is now slightly faster on `entity_sim`** (34.92 vs 35.76 ns/op = 1.02×) and **1.35× faster on `command_parse`** (40.75 vs 54.82). STL (50.03) and Abseil (46.71) also beat FTL on `command_parse`, while Rust is near parity (53.91 vs 54.82 = 1.02× faster after the harness fix). Geomean FTL ratio: 1.47× vs STL, 1.12× vs Abseil, 1.66× vs Rust, **0.97× vs Boost** (Boost ~1.03× faster over the four-workload geomean, driven by `entity_sim` + `command_parse`). FTL uses `ftl::string`/`ftl::conv::ToChars`/`TryParse`; STL, Abseil and Boost use `std::string`/`std::to_chars`/`std::from_chars` on that row. FTL's string parsing/hash path and Boost.Container remain weak spots; no universal winner.
+- **Verdict (latest):** FTL wins 4/4 vs STL, Abseil and Rust. FTL is also faster on all four vs Boost in this run, but `command_parse` (40.05 vs 41.31 ns/op, 1.03×) is **parity / slight edge within ±5% run-to-run noise** — a previous clean run had FTL 42.13 vs Boost 41.64, and earlier A/B runs were 38.86–39.68 vs 40.47–41.15. Do not claim a guaranteed win or the old 1.35× Boost lead. Geomean speedup FTL vs STL **1.69×**, Abseil **1.28×**, Boost **1.12×**, Rust **1.90×**. FTL uses `ftl::string`/`ftl::conv::ToChars`/`TryParse`; STL, Abseil and Boost use `std::string`/`std::to_chars`/`std::from_chars` on that row.
+- **Rust caveat:** Rust `std::collections::HashMap` uses randomized SipHash-1-3 for DoS resistance, while FTL/Boost/Abseil use fast hashes; `Vec` is near parity (4.14 vs 4.06 ns/op). Tuned Rust with a fast hasher, `itoa`-style formatting and SSO would likely be closer; this was not measured. EASTL was not measured.
+- **Historical 2026-12-30 matrix (superseded):** FTL 35.76/54.82/3.98/9.74; STL 85.70/50.03/4.36/19.06; Abseil 41.55/46.71/4.57/13.49; Boost 34.92/40.75/4.30/10.86; Rust 116.19/53.91/4.19/22.16 ns/op for entity_sim/command_parse/vector_churn/map_churn. That run had Boost faster on entity_sim and command_parse (54.82 vs 40.75, ~1.35×) and FTL geomean 1.47×/1.12×/0.97×/1.66× vs STL/Abseil/Boost/Rust; it is retained only as historical evidence.
 
-Allocator pair ns/op (`Tests/Bench/BenchAlloc.cpp`, 7 trials, CPU 2, identical checksums):
+Allocator pairs (`Tests/Bench/BenchAlloc.cpp`, 7 trials, CPU 2, identical checksums, final 2026-12-31):
 
 | Workload | FTL `mt` | libc `malloc/free` | mimalloc | Notes |
 |---|---:|---:|---:|---|
-| `batch_churn` (1024 mixed blocks ×768) | 5.99 | 12.78 | **4.54** | FTL 2.13× faster than malloc; mimalloc 1.32× faster than FTL |
-| `single_churn` (allocate+free loop) | 6.30 | **5.79** | 5.81 | malloc 1.09× / mimalloc 1.08× faster than FTL; FTL 0.92× vs both |
+| `batch_churn` (1024 mixed blocks ×768) | **5.25** | 12.58 | 6.95 | FTL **2.4×** faster than malloc; mimalloc batch is inconsistent across runs (previous clean run 5.45 vs FTL 5.57; current run 6.95) |
+| `single_churn` (allocate+free loop) | 5.87 | **5.70** | 6.52 | FTL ~3% behind malloc; prior clean run single 6.26/6.10/6.08 (mimalloc still noisy) |
 
-Network loopback HTTP keep-alive (`Tests/Bench/BenchAsio.cpp`, 1500 ms after warmup, median of 3 repeats per configuration; common POSIX client; request 51 B / response 64 B; Asio `tcp::no_delay(true)`, 5 s send/recv timeouts, alignas(64) stats; response checksum over received bytes `0xd6ce69e12164b29d`; unpinned, one noisy host; the script runs both configurations itself):
+Network loopback HTTP keep-alive (`Tests/Bench/BenchAsio.cpp`, 1500 ms after warmup, median of 3 repeats per configuration, 0 errors, checksum `0xd6ce69e12164b29d`, unpinned noisy host; small-request same-process loopback, **not** the main scalable-network benchmark):
 
 | Server | 4 clients / 2 workers | 8 clients / 4 workers |
 |---|---:|---:|
-| FTL `ftl::net::HighloadServer` (epoll/poll selected best) | 182,856 RPS | 323,833 RPS |
-| Boost.Asio async TCP server (epoll) | **286,082 RPS** | **404,314 RPS** |
-| Asio / FTL | 1.57× | 1.25× |
+| FTL `ftl::net::HighloadServer` | 253,049 RPS | **406,493 RPS** |
+| Boost.Asio async TCP server (epoll) | **266,620 RPS** | 379,488 RPS |
+| FTL / Asio | 0.95× (Asio 1.05× faster) | 1.07× (FTL faster) |
 
-- **Network verdict:** Boost.Asio leads this small-request loopback keep-alive workload by 1.57× at 4 clients/2 workers and 1.25× at 8 clients/4 workers; FTL's server remains zero-STL, self-contained, and closes the gap at higher concurrency. Results are one noisy host and not a hardware limit.
-- **Asio fairness note:** FTL uses its production `HighloadServer` keep-alive handler; the common client is a blocking POSIX socket harness so the server implementation is the variable. FTL's `Reactor` auto-selects its best backend; Asio uses epoll on Linux with `tcp::no_delay(true)`, 5 s send/recv timeouts and `alignas(64)` stats; the checksum hashes the bytes actually received.
+Small-request loopback results are noisy parity: Asio leads by 1.05× at 4c/2w and FTL leads by 1.07× at 8c/4w; the separate-process scalable benchmark below is the relevant comparison. Asio fairness note as before: common blocking POSIX client, FTL production keep-alive handler, Asio epoll server with `tcp::no_delay(true)`, 5 s send/recv timeouts and `alignas(64)` stats.
 
+Scalable separate-process HTTP keep-alive (`Tests/Bench/BenchNetScale.cpp` + `Tools/run_net_scale.sh`, 2026-12-31): see the table in the highload section above. Summary: 2w/4ct/128c/p8 epoll 2,957,301 vs Asio 2,522,912 RPS (1.17×), io_uring 3,231,995 RPS (1.28×); 4w parity (1,979,216 vs 1,986,624); 8w parity (889,420 vs 878,046); 16w/p32 parity (21,022,656 vs 20,828,757; io_uring 20,874,698). Target 1.5× over Asio not reached; max ~1.28× at 2w/p8 io_uring; 2.5–3.3M RPS target reached. Caveats: loopback, same host, busy client CPU ~230–560%, not a hardware limit; core async io_uring not mirrored in SF; Windows Select single-worker; IOCP experimental/unintegrated.
 ---
 
-## Verification (v0.5.2-beta)
+## Verification (v0.6.2-beta final tree, 2026-12-31)
 
-Final tree checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
+Final checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
 
-- **v0.5.2-beta updates:** unified usermode/driver mode (`FTL_KERNEL_MODE`, `FTL_NO_TLS`, `FTL_CORE_CUSTOM_ALLOC` in `core/concurrency.hpp` and core headers); tick-domain sniper sleep (`1 us` p50 `42 ns` vs STL `52721 ns`, `1255×`), seqlock `FastNowNs` (`6.877 ns` vs `std::steady_clock::now()` `17.140 ns`, `2.49×`), scaled `HwClock::NowNs` (`7.073 ns`, `2.42×`), single-alloc `core/hash_map.hpp`, and SSE2 SSO `find(char)` cleanup in `core/string.hpp` (`1.023 vs 2.253 ns` GCC `2.203×`, `1.298 vs 2.481 ns` Clang `1.912×`); `core/network.hpp` highload fixes (`LifecycleLock_` around `Start`/`Stop`, `AcceptLoop` batch cap 256, atomic CAS `WorkerCounters::Sub`, 0B-overhead `BufferPool::ReleaseBlock` double-free guard, invalid IP in `ServerConfig::valid()`); 3D `core/linear.hpp` `resize(d)`, `planeProxy::resize(r)`, and `rowProxy::resize(c)` (ASan+UBSan clean); expanded freestanding `osdev/` toolkit (`config.hpp`, `math.hpp`, PMM `pageFrameAllocator`, `freeListAllocator` with ptr validation & coalescing, `poolAllocator` 1-bit `inUse_` double-free guard, SMP `sync.hpp`, `monotonicClock`, ChaCha20 + Lemire `rng`, `priorityScheduler`, clamped `ramFs::read`, `osdev_flags.cmake`).
+- **Final verification (2026-12-31):** GCC Release **55/55**, Clang Release **55/55**; ASan+UBSan **12/12** smoke and TSan **12/12** smoke (`core_network`, `highload`, `net_facade`, `reactor`, `core_containers`, `safety`, `mt`, `string`, `math_core_geo`, `math`, `algorithms`, `parallel`); `audit_no_stl.sh`, `audit_core_no_sf.sh`, `audit_no_crt.sh` PASS; `Tools/platform_matrix.sh` PASS (including `wasm32-unknown-emscripten` and `wasm32-wasip1`); `crypto_reference_check.py` PASS; MinGW GCC/Clang full cross-build 0 warnings; Wine 11.23 compatibility: 13/13 key exe GCC and Clang `rc=0` with `math_test`/`math_core_geo_test` `rc=3` on Wine libm `sinAcc` tolerance (Linux native PASS) and `mt_bench` caveats described in the Wine section. Native Windows/MSVC runtime, macOS and BSD runtime remain unverified (compile/syntax/mock only).
+- **Post-optimization notes:** 16 B `ftl::string` squeeze with no ABI/layout change; `hash_map` 64-bit fingerprint/fast small-string hash; convert decimal fast paths; memory AVX2 256 B backward copy; allocator/TLS fast path; vector copy-assign capacity reuse; algorithms stack-LSD radix for small integral `Sort`; AVX2 8-lane Perlin2D/Fbm2D batch + `DotBlocks`; parallel `minParallelCount` default 4096 with override and per-callsite `FTL-MT-06` dedup; Windows TLS/FLS UAF fixed in `mt.cpp`; platform errno tables for Linux/Android/Emscripten/WASI/Darwin/BSD/Windows; async io_uring completion path in core reactor/highload (not mirrored in SF readiness mirror); Windows `SelectBackend` functional under MinGW/Wine and experimental `core/reactor_iocp.hpp` not integrated.
+- **Historical v0.5.2-beta updates:** unified usermode/driver mode (`FTL_KERNEL_MODE`, `FTL_NO_TLS`, `FTL_CORE_CUSTOM_ALLOC` in `core/concurrency.hpp` and core headers); tick-domain sniper sleep (`1 us` p50 `42 ns` vs STL `52721 ns`, `1255×`), seqlock `FastNowNs` (`6.877 ns` vs `std::steady_clock::now()` `17.140 ns`, `2.49×`), scaled `HwClock::NowNs` (`7.073 ns`, `2.42×`), single-alloc `core/hash_map.hpp`, and SSE2 SSO `find(char)` cleanup in `core/string.hpp` (`1.023 vs 2.253 ns` GCC `2.203×`, `1.298 vs 2.481 ns` Clang `1.912×`); `core/network.hpp` highload fixes (`LifecycleLock_` around `Start`/`Stop`, `AcceptLoop` batch cap 256, atomic CAS `WorkerCounters::Sub`, 0B-overhead `BufferPool::ReleaseBlock` double-free guard, invalid IP in `ServerConfig::valid()`); 3D `core/linear.hpp` `resize(d)`, `planeProxy::resize(r)`, and `rowProxy::resize(c)` (ASan+UBSan clean); expanded freestanding `osdev/` toolkit (`config.hpp`, `math.hpp`, PMM `pageFrameAllocator`, `freeListAllocator` with ptr validation & coalescing, `poolAllocator` 1-bit `inUse_` double-free guard, SMP `sync.hpp`, `monotonicClock`, ChaCha20 + Lemire `rng`, `priorityScheduler`, clamped `ramFs::read`, `osdev_flags.cmake`).
 - **Fresh 3-tier benchmark (`Tests/Bench/BenchTiered.cpp`, GCC `-O3 -DNDEBUG -march=native`, 7 trials):**
   - `J_vs_J`: 3/6 wins (**1.898×** geomean — `vector_push_scan` **11.515×**, `vector_3d` **12.576×**, `hashmap_churn_200k` **1.125×**).
   - `S_vs_S`: 4/6 wins (**1.152×** geomean — `vector_push_scan` **1.016×**, `vector_2d` **1.292×**, `vector_3d` **2.352×**, `string_heap_find` **1.102×**).
   - `O_vs_O`: 5/6 wins (**1.004×** geomean — `vector_push_scan` **1.018×**, `vector_2d` **1.006×**, `vector_3d` **1.089×**, `hashmap_churn_200k` **1.505×**, `sort_u64_200k` **1.101×**; `string_heap_find` 0.553× vs glibc `memchr`).
-- **Highload & OSDev verification:** `Tests/HighloadTest.cpp` (`7515 checks`) and `Tests/CoreNetworkTest.cpp` (`5711 checks`) pass; `osdev/` passes GCC+Clang freestanding `-ffreestanding -fno-exceptions -fno-rtti -mno-red-zone -mno-sse -mno-sse2 -mcmodel=kernel -nostdlib -Wall -Wextra -Wpedantic -Werror`, `Tests/osdevTest.cpp`, ASan+UBSan torture suites, and Clang TSan.
+- **Highload & OSDev verification:** `Tests/HighloadTest.cpp` (`7267 checks` in the final Wine run) and `Tests/CoreNetworkTest.cpp` (`5616 checks`) pass; `osdev/` passes GCC+Clang freestanding `-ffreestanding -fno-exceptions -fno-rtti -mno-red-zone -mno-sse -mno-sse2 -mcmodel=kernel -nostdlib -Wall -Wextra -Wpedantic -Werror`, `Tests/osdevTest.cpp`, ASan+UBSan torture suites, and Clang TSan.
 - **Prior v0.5.1-beta baseline:** Live GitHub Actions CI (`675f1ff`) 6/6 green; CTest 48/48 across GCC/Clang Debug/Release.
 - **v0.5.1-beta core updates:** `core/linear.hpp` (`ftl::vector<ftl::vector<T>>`, `ftl::vector<ftl::vector<ftl::vector<T>>>`, `ftl::linear<T, 2|3>` — single contiguous 1D buffer, zero-descriptor `uniform` mode, automatic `ragged` promotion, `compact()` demotion); `algorithms.hpp` 2-way Hoare + Tukey ninther partition, fused `RadixSortIntegral`, caller-scratch `RadixSortLsd`, `ftl::mem::*` dispatch, paired `MinMaxElement`, overflow-guarded `StableSort`; `memory.hpp` straight-line SSE2 `FindByte` (17..64 B) and `CopyOverlap*` AVX2 threshold; `core/vector.hpp` implicit-lifetime direct assignment fast path + `InsertNoAlias`; `core/hash_map.hpp` single-probe `FindSlotOrHole` + shift-only `LoadLimit` + word-by-word iterator scan + short-string avalanche; `core/deque.hpp`/`core/ring_buffer.hpp` trivial-destructor skip, bulk `Copy`, division-free wrap; `allocator.cpp` arch-guarded `mremap` syscall (`25` x86_64 / `216` aarch64, riscv64) + early return after `BufferOverflow` hook; paired atomic `gDebugCrossThreadHook` (core + SF); MSVC portability guards in `core/vector.hpp`, `algorithms.hpp`, and `BenchTiered.cpp` (MSVC runtime unverified locally).
 - **Crypto verified (still experimental, no external audit):** `CryptoVectorTest` **172,304 checks PASS** (SIMD + forced scalar `-DSF_CRYPTO_DISABLE_SIMD` + forced software AES `-DSF_CRYPTO_FORCE_SOFTWARE_AES=1`); `CryptoTest` 13,035; `CryptoAdvancedTest` 5,032; `python3 Tests/crypto_reference_check.py` passes (incl. OpenSSL EVP AES-128-GCM). Fixed `Tests/CryptoBench.cpp` `aes128-gcm-open` tag mismatch and added `aes256-gcm-open` + `pbkdf2-hmac-sha256-1000` (measured: AES-128-CTR **13.41 GB/s**, AES-256-CTR **10.10 GB/s**, Poly1305 **7.25 GB/s**, AES-128-GCM seal/open **4.58 / 4.70 GB/s**, AES-256-GCM seal/open **4.09 / 4.20 GB/s**, BLAKE3 **3.46 GB/s**, ChaCha20 **3.41 GB/s**, SHA-256 **2.42 GB/s**, PBKDF2-1000 **111.1 ns/iter**). Added `AesGcmHashPowers` stack wipe, public `hasData_` flag in `Poly1305::Update()`, and precomputed `innerMid_`/`outerMid_` midstates in `HmacSha256`.
 - **Nested `FTL_SAFETY_COMPILE=ON`:** `ftl_safety_compile` runs memory (ASan+UBSan+LSan) and threads (TSan) Debug HARD passes — **54/54** tests clean in each pass under strict `-Werror` flags (default CTest tree has 55 tests; `no_crt_audit` is excluded when sanitizer flags are present).
 - **SF tier matrix:** `sh Tools/run_sf_matrix.sh` passes GCC CORE/LIGHT/MEDIUM/HARD Debug+Release and Clang CORE/HARD Release; Debug audit mode finds the seeded matrix bugs (`seeded=7 detected=7 root=MATRIX-UAF`); Release containment `events=3` for LIGHT/MEDIUM/HARD; `ForensicsTest` passes.
 - **SIMD level matrix:** `sh Tools/run_simd_matrix.sh` configures, builds and runs selected core/SF/math/crypto/`simd_fun_test` tests for GCC+Clang × `FTL_SIMD_LEVEL=SCALAR|SSE2|AVX2`; default is AVX2 256-bit runtime-dispatched with scalar fallback, AVX-512 never emitted automatically. Forced per-function macros `FTL_SIMD_FUN_128/256/512/ALL/ALL_512` (`vectorize.hpp`) are covered by `Tests/SimdFunTest.cpp`: fixed 256 emits `ymm`, fixed 512/`ALL_512` AVX-512 clone emits `zmm`, `ALL_512` AVX2 clone emits `ymm`, and `ALL`/`ALL_512` resolvers exist on Linux x86 GCC/Clang; `_512`/`ALL_512` are explicit AVX-512 opt-ins only. Default AVX2-built Clang test binaries also run under `qemu-x86_64 -cpu qemu64` and `-cpu Nehalem` (no AVX2) and pass `core_containers_test`, `crypto_vector_test` (172,304 checks), `math_test` (378,705 checks) and `core_network_test` — one binary covers older/newer CPUs.
-- **Extreme suite:** all 33 cases pass with identical checksums across GCC/Clang O3, GCC LTO, GCC `-Os`, Clang `-Oz` (each mean ≥1.5× threshold), SF LIGHT/MEDIUM/HARD, ASan+UBSan smoke cases, TSan smoke cases and GCC+Clang freestanding probes. Reproduce with `sh Tools/run_extreme_matrix.sh all`.
+- **Extreme suite:** historical 33-case matrix passed with identical checksums across GCC/Clang O3, GCC LTO, GCC `-Os`, Clang `-Oz` (each mean ≥1.5× threshold), SF LIGHT/MEDIUM/HARD, ASan+UBSan smoke cases, TSan smoke cases and GCC+Clang freestanding probes. Final 34-case core run (`--trials 15`): 33/34 wins, geomean 1.540×, arithmetic 1.668×, min 0.984×, max 4.330×, checksums OK, threshold PASS. Reproduce with `sh Tools/run_extreme_matrix.sh all`.
 - **No-STL audit:** `sh Tests/audit_no_stl.sh` passes (zero `std::` and forbidden standard headers outside `Tests/` and opt-in `Bridge/*`; library/app code cannot include Bridge; freestanding core object with zero undefined libc symbols).
 - **Core no-SF audit:** `sh Tests/audit_core_no_sf.sh` passes (GCC+Clang): `ftl.hpp` dependency graph has zero root SF headers, core probe links only `allocator.cpp mt.cpp` and has zero SF symbols. Core tests (`core_containers_test`, `core_network_test`, `core_crypto_test`, `random_test`, `convert_test`, `time_sleep_test`) link only `ftl_core`.
 - **No-CRT audit:** `sh Tests/audit_no_crt.sh build/libftl_core.a build/libftl.a` (CTest `no_crt_audit`) verifies no `__cxa_*`, `__dso_handle`, `_Unwind*`, `__gxx_personality*`, static initializer sections or `std::` symbols in the static libraries, and compiles freestanding `allocator.cpp` (`-DFTL_ALLOC_FREESTANDING -ffreestanding`) with zero undefined symbols on GCC and Clang.
-- **Platform cross-target probes:** `sh Tools/platform_matrix.sh` passes Linux x86-64/aarch64/armv7/riscv64, Android aarch64/armv7, wasm32 and Darwin x86-64/arm64 freestanding syntax checks, ARM64 kernel-header syntax (`FTL_SYS_FREESTANDING -DFTL_ALLOC_FREESTANDING -DFTL_ENTRY_KERNEL_MODULE -D__KERNEL__`), and compiles/runs a bounded freestanding clock probe with GCC and Clang. Runtime verified on Linux x86-64 only; see `STRESS_REPORT.md` section 9 for limits.
+- **Platform cross-target probes:** `sh Tools/platform_matrix.sh` passes Linux x86-64/aarch64/armv7/riscv64, Android aarch64/armv7, `wasm32-unknown-emscripten`/`wasm32-wasip1` and Darwin x86-64/arm64 freestanding syntax checks, ARM64 kernel-header syntax (`FTL_SYS_FREESTANDING -DFTL_ALLOC_FREESTANDING -DFTL_ENTRY_KERNEL_MODULE -D__KERNEL__`), and compiles/runs a bounded freestanding clock probe with GCC and Clang. Runtime verified on Linux x86-64 only; see `STRESS_REPORT.md` section 9 for limits.
 - **Crypto:** `CryptoVectorTest` 172,304 checks; `CryptoTest` 13,035; `CryptoAdvancedTest` 5,032; `python3 Tests/crypto_reference_check.py` passes; forced-software-AES and scalar fallback builds pass.
 - **Examples/site smoke:** `QuickStart`, `MiniGame --smoke`, `LocalhostDemo --smoke`, `HighloadTest`, `ReactorTest`, `LayerAdviceTest` and site server routes (`/`, `/docs.html`, `/benchmarks.html`, `/lab.html`, `/api/health`, `/api/benchmarks`, `/api/roadmap`) — pass (site smoke rerun for this tree).
 - **Adversarial reviews:** independent SF, benchmark, bridge/platform and crypto/container review rounds were run; findings were fixed with regressions and rechecked until clean (see `FOR_LLM.md` fairness notes and `STRESS_REPORT.md` section 10).
@@ -750,7 +859,7 @@ CI workflows: `.github/workflows/ci.yml` (GCC/Clang Debug/Release, CTest, quicks
 | Utilities | `ftl::random<T>`, `ftl::rng`, `ftl::conv`, `ftl::time` | `random.hpp`, `convert.hpp`, `time.hpp` |
 | Console/FS/mmap | `ftl`, `ftl::fs` | `console.hpp/.cpp`, `filesystem.hpp/.cpp`, `mmap.hpp/.cpp` |
 | Site | — | `site/` (92-page bilingual EN/RU docs, benchmarks, 3D lab, roadmap, community, FTL HTTP server on core `ftl::net::HighloadServer`, zero comments, no external CDN) |
-| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (55 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `Tests/Bench/BenchAlloc.cpp`/`BenchAsio.cpp` external comparisons + `Tools/run_external_compare.sh` + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
+| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (55 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `Tests/Bench/BenchAlloc.cpp`/`BenchAsio.cpp`/`BenchNetScale.cpp` external comparisons + `Tools/run_external_compare.sh` + `Tools/run_net_scale.sh` + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `run_external_compare.sh`, `run_net_scale.sh`, `run_wine_bench.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
 
 `FOR_LLM.md` is a compact token-efficient contract for AI agents working on the repository.
 
@@ -812,13 +921,14 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl
 
 ---
 
-## v0.6.1-beta updates
+## v0.6.2-beta updates
 
-- Completed Windows portability: MinGW-w64 cross-build (GCC and Clang 23) is clean (zero errors and warnings across all targets). Runtime tests remain Linux-only; the Windows result is compile-verified, not runtime-verified.
+- Completed Windows portability: MinGW-w64 cross-build (GCC and Clang 23) is clean (zero errors and warnings across all targets). A Wine 11.23 compatibility probe runs 13/13 key test executables (GCC and Clang) with the caveats in the Wine section (math tests fail on Wine libm sine tolerance; mt_bench pinned result; Select compatibility only); native Windows/MSVC runtime remains unverified and Wine is not native Windows performance.
 - MSVC paths are guarded (`/EHs-c-`, `/GR-`, `__fastfail` trap, builtin integer fallbacks, dllimport guards for the static CRT) and statically analyzed, but not yet compiled or tested on an MSVC host.
 - Windows hardening details: `_WIN32` errno/syscall tables, reactor backend stubs for non-Linux, shared atomic load/store helpers, `ws2_32` link on MinGW, project-wide `-fno-exceptions -fno-rtti` in CMake, and fork-free child-process re-exec in platform tests for MinGW.
 - Benchmark suite stabilization: CPU topology pinning with SMT sibling pairs, RAII affinity restore per case, ring benchmark split into SPSC and MPSC variants (34 cases), median and min statistics.
 - Implemented the real OOP network facade (`core/net_facade.hpp`) with TCP/UDP/IPC sessions, typed packets, crypto envelopes and worker threads; real `mt_facade.hpp::workerPool`; `hl.hpp`/`hf.hpp` presets; OSDev function-pointer HAL (`osdev/backend.hpp`, `host_backend.hpp`) and driver-bound framed network (`osdev/net.hpp`, `net_facade.hpp`); full C ABI module set in `C-api/` with `ftl_c` target, pure-C smoke test and demo. Added `net_facade_test`, `mt_facade_test`, `osdev_backend_test`, `hl_hf_test`, `c_api_test`, `c_api_demo`, `oop_network`.
+- Final optimization pass (2026-12-31): core 16 B `ftl::string` squeeze (no ABI/layout change), `hash_map` 64-bit fingerprint + fast small-string hash, convert decimal fast paths, AVX2 256 B backward copy, allocator/TLS fast path, vector copy-assign capacity reuse, stack-LSD radix for small integral `Sort`, AVX2 8-lane Perlin2D/Fbm2D batch + `DotBlocks`, parallel `minParallelCount` default 4096 (override; `FTL-MT-06` dedup per call site), network/reactor hot-path work (`Connection` ≤256 B, cached `FastNowNs`, one recv per visit, `sendmsg`/`writev` batching, direct send, batched request counters, keepalive/slowloris fast paths), core async io_uring completion path (SF mirror readiness-only), Windows Select backend + `SetExclusiveAddressUse` policy + TLS/FLS UAF fix, platform errno tables; new `Tests/Bench/BenchNetScale.cpp`, `Tools/run_net_scale.sh`, `Tools/run_wine_bench.sh`, `core/reactor_iocp.hpp` (experimental); final verification GCC/Clang Release 55/55, 12/12 sanitizer smoke, MinGW full cross-build, Wine 13/13 key exe with caveats.
 
 ## v0.6.0-beta updates
 
@@ -828,11 +938,11 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl
 
 ## Status and limitations
 
-Beta v0.6.1-beta (**FreellFTL** — Free Low-Level Freestanding Template Library). Verified on Linux x86-64 usermode with GCC 16.2 and Clang 23.1; CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices. Windows x86-64 is compile-verified through a MinGW-w64 cross-build; runtime tests are Linux-only and the MSVC path is guarded but not yet built.
+Beta v0.6.2-beta (**FreellFTL** — Free Low-Level Freestanding Template Library). Verified on Linux x86-64 usermode with GCC 16.2 and Clang 23.1; CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices. Windows x86-64 is compile-verified through a MinGW-w64 cross-build (GCC and Clang, 0 warnings) and covered by a Wine 11.23 compatibility probe (13/13 key exe rc=0; math tests rc=3 on Wine libm sine tolerance; not native Windows performance). Native MSVC/Windows runtime, macOS and BSD runtime remain unverified; the MSVC path is guarded but not yet built.
 
 - Core/SF split: `ftl.hpp` (`ftl_core`) is zero-STL/CRT raw C++20; `ftl_sf.hpp` (`ftl`) adds optional checked containers, contracts, and soft containment.
-- Platform coverage: runtime tests run on Linux x86-64; cross-platform and kernel targets are compile/syntax-guarded via `Tools/platform_matrix.sh` and `osdev/`.
-- Benchmarks: indicative multi-trial Release measurements (`extreme_bench_core`, 30/33 wins vs STL, geomean ~1.45x); host noise and CPU frequency scaling can shift individual cases.
+- Platform coverage: runtime tests run on Linux x86-64; Windows x86-64 has MinGW-w64 compile verification plus a Wine 11.23 compatibility probe (not native Windows); other cross-platform and kernel targets are compile/syntax-guarded via `Tools/platform_matrix.sh` and `osdev/`. Platform errno tables exist for Linux/Android/Emscripten/WASI/Darwin/BSD/Windows.
+- Benchmarks: indicative multi-trial Release measurements (`extreme_bench_core` final 34-case/15-trial: 33/34 wins vs STL, geomean 1.540×, arithmetic 1.668×, min 0.984×; historical 33-case matrix retains older numbers); host noise and CPU frequency scaling can shift individual cases. Network: BenchNetScale 2.5–3.3M RPS target reached, 1.5× over Asio target not reached (max ~1.28× at 2w/p8 io_uring); Linux epoll/io_uring core runtime verified, SF mirror is readiness-only, Windows Select compatibility verified under MinGW/Wine only, IOCP experimental and unintegrated.
 - Scope: C++20 systems, networking, crypto, and OSDev facades; feedback and bug reports go to Telegram DM `@kaban2402`.
 ## License
 

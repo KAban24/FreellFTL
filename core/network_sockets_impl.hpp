@@ -2,6 +2,16 @@
 
 // Core socket backend implementation (POSIX/Winsock/Emscripten/lwIP).
 
+#if defined(__linux__) && !defined(FTL_SOCKET_LWIP) && \
+    !defined(__EMSCRIPTEN__) && defined(SOCK_CLOEXEC) && \
+    defined(SOCK_NONBLOCK) && defined(_GNU_SOURCE) && \
+    (!defined(__ANDROID__) || \
+     (defined(__ANDROID_API__) && (__ANDROID_API__ >= 21)))
+#  define FTL_SOCKET_ACCEPT4_NONBLOCK 1
+#else
+#  define FTL_SOCKET_ACCEPT4_NONBLOCK 0
+#endif
+
 namespace ftl::net {
 namespace sockets_detail {
 
@@ -244,6 +254,29 @@ inline void SetNoSigPipeNative(NativeSocket handle) noexcept {
     static_cast<void>(handle);
 #endif
 }
+
+#if FTL_SOCKET_ACCEPT4_NONBLOCK
+inline bool SetNonBlockingNative(NativeSocket handle) noexcept {
+    int flags = 0;
+    for (;;) {
+        flags = ::fcntl(handle, F_GETFL, 0);
+        if (flags >= 0) {
+            break;
+        }
+        if (ftl::sys::Errno() != ftl::sys::EINTR) {
+            return false;
+        }
+    }
+    for (;;) {
+        if (::fcntl(handle, F_SETFL, flags | O_NONBLOCK) == 0) {
+            return true;
+        }
+        if (ftl::sys::Errno() != ftl::sys::EINTR) {
+            return false;
+        }
+    }
+}
+#endif
 #endif
 
 // ---------------------------------------------------------------------------
@@ -613,7 +646,29 @@ inline SocketError OsSetNoDelay(NativeSocket handle, bool enabled,
 
 inline SocketError OsSetReuseAddress(NativeSocket handle, bool enabled,
                               i32* outSystem) noexcept {
-    return SetIntOption(handle, SOL_SOCKET, SO_REUSEADDR, enabled, outSystem);
+    (void)handle;
+    SetSystemError(outSystem, 0);
+    if (enabled) {
+        // SO_REUSEADDR permits port hijacking on Windows. Address reuse is
+        // not supported there; callers must opt into the security policy
+        // explicitly through SetExclusiveAddressUse or Bind.
+        return SocketError::NotSupported;
+    }
+    // Disabling reuse must never clear SO_EXCLUSIVEADDRUSE.
+    return SocketError::None;
+}
+
+inline SocketError OsSetExclusiveAddressUse(NativeSocket handle, bool enabled,
+                                            i32* outSystem) noexcept {
+#if defined(SO_EXCLUSIVEADDRUSE)
+    return SetIntOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, enabled,
+                        outSystem);
+#else
+    static_cast<void>(handle);
+    static_cast<void>(enabled);
+    SetSystemError(outSystem, 0);
+    return SocketError::NotSupported;
+#endif
 }
 
 inline SocketError OsSetBroadcast(NativeSocket handle, bool enabled,
@@ -1046,17 +1101,27 @@ inline SocketError OsAccept(NativeSocket handle, sockaddr* address,
     *outHandle = kInvalidSocket;
     for (;;) {
         NativeSocket fd = kInvalidSocket;
-#if defined(__linux__) && !defined(FTL_SOCKET_LWIP) && \
-    defined(SOCK_CLOEXEC) && defined(_GNU_SOURCE) && \
-    (!defined(__ANDROID__) || \
-     (defined(__ANDROID_API__) && (__ANDROID_API__ >= 21)))
+#if FTL_SOCKET_ACCEPT4_NONBLOCK
         bool needCloexec = false;
-        fd = ::accept4(handle, address, length, SOCK_CLOEXEC);
-        if (fd < 0 && ftl::sys::Errno() == ftl::sys::ENOSYS) {
-            fd = ::accept(handle, address, length);
-            needCloexec = true;
+        bool needNonBlocking = false;
+        fd = ::accept4(handle, address, length,
+                       SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (fd < 0) {
+            const i32 acceptError = ftl::sys::Errno();
+            if (acceptError == ftl::sys::ENOSYS ||
+                acceptError == ftl::sys::EINVAL) {
+                fd = ::accept(handle, address, length);
+                needCloexec = true;
+                needNonBlocking = true;
+            }
         }
         if (fd >= 0 && needCloexec && !SetCloexecNative(fd)) {
+            const i32 error = ftl::sys::Errno();
+            (void)::close(fd);
+            SetSystemError(outSystem, error);
+            return MapPlatformError(error);
+        }
+        if (fd >= 0 && needNonBlocking && !SetNonBlockingNative(fd)) {
             const i32 error = ftl::sys::Errno();
             (void)::close(fd);
             SetSystemError(outSystem, error);
@@ -1378,6 +1443,14 @@ inline SocketError OsSetNoDelay(NativeSocket handle, bool enabled,
 inline SocketError OsSetReuseAddress(NativeSocket handle, bool enabled,
                               i32* outSystem) noexcept {
     return SetIntOption(handle, SOL_SOCKET, SO_REUSEADDR, enabled, outSystem);
+}
+
+inline SocketError OsSetExclusiveAddressUse(NativeSocket handle, bool enabled,
+                                            i32* outSystem) noexcept {
+    static_cast<void>(handle);
+    static_cast<void>(enabled);
+    SetSystemError(outSystem, 0);
+    return SocketError::NotSupported;
 }
 
 inline SocketError OsSetBroadcast(NativeSocket handle, bool enabled,
@@ -1758,6 +1831,7 @@ inline constexpr SocketBackendHooks MakeDefaultHooks() noexcept {
     hooks.GetPeerAddress = &OsGetPeerAddress;
     hooks.SetNoDelay = &OsSetNoDelay;
     hooks.SetReuseAddress = &OsSetReuseAddress;
+    hooks.SetExclusiveAddressUse = &OsSetExclusiveAddressUse;
     hooks.SetBroadcast = &OsSetBroadcast;
     hooks.GetSocketError = &OsGetSocketError;
     hooks.SendTo = &OsSendTo;
@@ -2281,7 +2355,7 @@ inline bool Address::Format(char* out, usize capacity) const noexcept {
         return false;
     }
     usize ipLength = 0;
-    while (ip[ipLength] != '\0') {
+    while (ipLength < sizeof(ip) && ip[ipLength] != '\0') {
         ++ipLength;
     }
     char temp[80];
@@ -2777,6 +2851,11 @@ inline SocketResult Socket::Accept(Address* peer, Socket* outSocket) noexcept {
     }
     outSocket->Handle_ = accepted;
     outSocket->NonBlocking_ = false;
+#if FTL_SOCKET_ACCEPT4_NONBLOCK
+    if (hooks == &DefaultHooks()) {
+        outSocket->NonBlocking_ = true;
+    }
+#endif
     if (peer != nullptr) {
         *peer = peerAddress;
     }
@@ -2818,6 +2897,9 @@ inline SocketResult Socket::SetNonBlocking(bool enabled) noexcept {
         return SocketResult::Failure(SocketError::NotConnected);
     }
     const SocketBackendHooks* hooks = ActiveHooks();
+    if (hooks == &DefaultHooks() && NonBlocking_ == enabled) {
+        return SocketResult::Success();
+    }
     i32 systemError = 0;
     const SocketError error =
         hooks->SetNonBlocking(Handle_, enabled, &systemError);
@@ -2852,6 +2934,20 @@ inline SocketResult Socket::SetReuseAddress(bool enabled) noexcept {
     i32 systemError = 0;
     const SocketError error =
         hooks->SetReuseAddress(Handle_, enabled, &systemError);
+    return MakeResult(error, systemError);
+}
+
+inline SocketResult Socket::SetExclusiveAddressUse(bool enabled) noexcept {
+    if (!IsOpen()) {
+        return SocketResult::Failure(SocketError::NotConnected);
+    }
+    const SocketBackendHooks* hooks = ActiveHooks();
+    if (hooks->SetExclusiveAddressUse == nullptr) {
+        return SocketResult::Failure(SocketError::NotSupported);
+    }
+    i32 systemError = 0;
+    const SocketError error =
+        hooks->SetExclusiveAddressUse(Handle_, enabled, &systemError);
     return MakeResult(error, systemError);
 }
 
@@ -3047,6 +3143,10 @@ inline SocketResult TcpListener::SetReuseAddress(bool enabled) noexcept {
     return Socket_.SetReuseAddress(enabled);
 }
 
+inline SocketResult TcpListener::SetExclusiveAddressUse(bool enabled) noexcept {
+    return Socket_.SetExclusiveAddressUse(enabled);
+}
+
 inline SocketResult TcpListener::SetNonBlocking(bool enabled) noexcept {
     return Socket_.SetNonBlocking(enabled);
 }
@@ -3059,12 +3159,22 @@ inline SocketResult TcpListener::Bind(const Address& local,
     if (!local.Valid()) {
         return SocketResult::Failure(SocketError::InvalidArgument);
     }
+#if defined(_WIN32)
+    // Windows has no safe address-reuse policy; always claim the port
+    // exclusively so another socket cannot hijack the listener.
+    (void)reuseAddress;
+    const SocketResult option = Socket_.SetExclusiveAddressUse(true);
+    if (!option.Ok() && option.Error != SocketError::NotSupported) {
+        return option;
+    }
+#else
     if (reuseAddress) {
         const SocketResult option = Socket_.SetReuseAddress(true);
         if (!option.Ok() && option.Error != SocketError::NotSupported) {
             return option;
         }
     }
+#endif
     return Socket_.Bind(local);
 }
 
@@ -3550,12 +3660,24 @@ inline SocketResult UdpSocket::Bind(const Address& local,
     if (!local.Valid()) {
         return SocketResult::Failure(SocketError::InvalidArgument);
     }
+#if defined(_WIN32)
+    if (reuseAddress) {
+        // Shared UDP reuse is not safely supported on Windows; reject the
+        // request instead of silently forcing an exclusive bind.
+        return SocketResult::Failure(SocketError::NotSupported);
+    }
+    const SocketResult option = Socket_.SetExclusiveAddressUse(true);
+    if (!option.Ok() && option.Error != SocketError::NotSupported) {
+        return option;
+    }
+#else
     if (reuseAddress) {
         const SocketResult option = Socket_.SetReuseAddress(true);
         if (!option.Ok() && option.Error != SocketError::NotSupported) {
             return option;
         }
     }
+#endif
     return Socket_.Bind(local);
 }
 
@@ -3565,6 +3687,10 @@ inline SocketResult UdpSocket::Connect(const Address& remote) noexcept {
 
 inline SocketResult UdpSocket::SetReuseAddress(bool enabled) noexcept {
     return Socket_.SetReuseAddress(enabled);
+}
+
+inline SocketResult UdpSocket::SetExclusiveAddressUse(bool enabled) noexcept {
+    return Socket_.SetExclusiveAddressUse(enabled);
 }
 
 inline SocketResult UdpSocket::SetBroadcast(bool enabled) noexcept {
@@ -3809,6 +3935,8 @@ inline SocketResult SetReusePort(Socket& socket, bool enabled) noexcept {
     }
     return SocketResult::Success();
 #else
+    // Windows has no portable SO_REUSEPORT; SO_REUSEADDR is unsafe there,
+    // so shared listeners remain unsupported.
     (void)enabled;
     return SocketResult::Failure(SocketError::NotSupported);
 #endif

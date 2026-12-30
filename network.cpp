@@ -647,7 +647,29 @@ SocketError OsSetNoDelay(NativeSocket handle, bool enabled,
 
 SocketError OsSetReuseAddress(NativeSocket handle, bool enabled,
                               i32* outSystem) noexcept {
-    return SetIntOption(handle, SOL_SOCKET, SO_REUSEADDR, enabled, outSystem);
+    (void)handle;
+    SetSystemError(outSystem, 0);
+    if (enabled) {
+        // SO_REUSEADDR permits port hijacking on Windows. Address reuse is
+        // not supported there; callers must opt into the security policy
+        // explicitly through SetExclusiveAddressUse or Bind.
+        return SocketError::NotSupported;
+    }
+    // Disabling reuse must never clear SO_EXCLUSIVEADDRUSE.
+    return SocketError::None;
+}
+
+SocketError OsSetExclusiveAddressUse(NativeSocket handle, bool enabled,
+                                     i32* outSystem) noexcept {
+#if defined(SO_EXCLUSIVEADDRUSE)
+    return SetIntOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, enabled,
+                        outSystem);
+#else
+    static_cast<void>(handle);
+    static_cast<void>(enabled);
+    SetSystemError(outSystem, 0);
+    return SocketError::NotSupported;
+#endif
 }
 
 SocketError OsSetBroadcast(NativeSocket handle, bool enabled,
@@ -1414,6 +1436,14 @@ SocketError OsSetReuseAddress(NativeSocket handle, bool enabled,
     return SetIntOption(handle, SOL_SOCKET, SO_REUSEADDR, enabled, outSystem);
 }
 
+SocketError OsSetExclusiveAddressUse(NativeSocket handle, bool enabled,
+                                     i32* outSystem) noexcept {
+    static_cast<void>(handle);
+    static_cast<void>(enabled);
+    SetSystemError(outSystem, 0);
+    return SocketError::NotSupported;
+}
+
 SocketError OsSetBroadcast(NativeSocket handle, bool enabled,
                            i32* outSystem) noexcept {
     return SetIntOption(handle, SOL_SOCKET, SO_BROADCAST, enabled, outSystem);
@@ -1792,6 +1822,7 @@ constexpr SocketBackendHooks MakeDefaultHooks() noexcept {
     hooks.GetPeerAddress = &OsGetPeerAddress;
     hooks.SetNoDelay = &OsSetNoDelay;
     hooks.SetReuseAddress = &OsSetReuseAddress;
+    hooks.SetExclusiveAddressUse = &OsSetExclusiveAddressUse;
     hooks.SetBroadcast = &OsSetBroadcast;
     hooks.GetSocketError = &OsGetSocketError;
     hooks.SendTo = &OsSendTo;
@@ -2313,7 +2344,7 @@ bool Address::Format(char* out, usize capacity) const noexcept {
         return false;
     }
     usize ipLength = 0;
-    while (ip[ipLength] != '\0') {
+    while (ipLength < sizeof(ip) && ip[ipLength] != '\0') {
         ++ipLength;
     }
     char temp[80];
@@ -2887,6 +2918,20 @@ SocketResult Socket::SetReuseAddress(bool enabled) noexcept {
     return MakeResult(error, systemError);
 }
 
+SocketResult Socket::SetExclusiveAddressUse(bool enabled) noexcept {
+    if (!IsOpen()) {
+        return SocketResult::Failure(SocketError::NotConnected);
+    }
+    const SocketBackendHooks* hooks = ActiveHooks();
+    if (hooks->SetExclusiveAddressUse == nullptr) {
+        return SocketResult::Failure(SocketError::NotSupported);
+    }
+    i32 systemError = 0;
+    const SocketError error =
+        hooks->SetExclusiveAddressUse(Handle_, enabled, &systemError);
+    return MakeResult(error, systemError);
+}
+
 SocketResult Socket::SetBroadcast(bool enabled) noexcept {
     if (!IsOpen()) {
         return SocketResult::Failure(SocketError::NotConnected);
@@ -3079,6 +3124,10 @@ SocketResult TcpListener::SetReuseAddress(bool enabled) noexcept {
     return Socket_.SetReuseAddress(enabled);
 }
 
+SocketResult TcpListener::SetExclusiveAddressUse(bool enabled) noexcept {
+    return Socket_.SetExclusiveAddressUse(enabled);
+}
+
 SocketResult TcpListener::SetNonBlocking(bool enabled) noexcept {
     return Socket_.SetNonBlocking(enabled);
 }
@@ -3091,12 +3140,22 @@ SocketResult TcpListener::Bind(const Address& local,
     if (!local.Valid()) {
         return SocketResult::Failure(SocketError::InvalidArgument);
     }
+#if defined(_WIN32)
+    // Windows has no safe address-reuse policy; always claim the port
+    // exclusively so another socket cannot hijack the listener.
+    (void)reuseAddress;
+    const SocketResult option = Socket_.SetExclusiveAddressUse(true);
+    if (!option.Ok() && option.Error != SocketError::NotSupported) {
+        return option;
+    }
+#else
     if (reuseAddress) {
         const SocketResult option = Socket_.SetReuseAddress(true);
         if (!option.Ok() && option.Error != SocketError::NotSupported) {
             return option;
         }
     }
+#endif
     return Socket_.Bind(local);
 }
 
@@ -3582,12 +3641,24 @@ SocketResult UdpSocket::Bind(const Address& local,
     if (!local.Valid()) {
         return SocketResult::Failure(SocketError::InvalidArgument);
     }
+#if defined(_WIN32)
+    if (reuseAddress) {
+        // Shared UDP reuse is not safely supported on Windows; reject the
+        // request instead of silently forcing an exclusive bind.
+        return SocketResult::Failure(SocketError::NotSupported);
+    }
+    const SocketResult option = Socket_.SetExclusiveAddressUse(true);
+    if (!option.Ok() && option.Error != SocketError::NotSupported) {
+        return option;
+    }
+#else
     if (reuseAddress) {
         const SocketResult option = Socket_.SetReuseAddress(true);
         if (!option.Ok() && option.Error != SocketError::NotSupported) {
             return option;
         }
     }
+#endif
     return Socket_.Bind(local);
 }
 
@@ -3597,6 +3668,10 @@ SocketResult UdpSocket::Connect(const Address& remote) noexcept {
 
 SocketResult UdpSocket::SetReuseAddress(bool enabled) noexcept {
     return Socket_.SetReuseAddress(enabled);
+}
+
+SocketResult UdpSocket::SetExclusiveAddressUse(bool enabled) noexcept {
+    return Socket_.SetExclusiveAddressUse(enabled);
 }
 
 SocketResult UdpSocket::SetBroadcast(bool enabled) noexcept {
@@ -3841,6 +3916,8 @@ SocketResult SetReusePort(Socket& socket, bool enabled) noexcept {
     }
     return SocketResult::Success();
 #else
+    // Windows has no portable SO_REUSEPORT; SO_REUSEADDR is unsafe there,
+    // so shared listeners remain unsupported.
     (void)enabled;
     return SocketResult::Failure(SocketError::NotSupported);
 #endif

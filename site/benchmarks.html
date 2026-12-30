@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FTL — Freestanding Template Library · benchmarks</title>
-<meta name="description" content="FTL benchmark tables and interactive charts: containers, parallel scaling, highload reactor server (C1K/C10K epoll/io_uring/poll), native ftl::nt layer, crypto, network codec and external STL alternatives (Abseil, Boost, Rust, mimalloc, Boost.Asio) on one noisy host.">
+<meta name="description" content="FTL benchmark tables and interactive charts: containers, parallel scaling, highload reactor server and scalable BenchNetScale HTTP keep-alive (epoll/io_uring vs Boost.Asio), Windows Select/Wine compatibility caveats, native ftl::nt layer, crypto, network codec and external STL alternatives (Abseil, Boost, Rust, mimalloc, Boost.Asio) on one noisy host.">
 <meta name="theme-color" content="#101214">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='2' fill='%23181c20'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='11' font-weight='700' text-anchor='middle' fill='%239ccc65'%3EFTL%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
@@ -15,7 +15,7 @@
   <div class="wrap header-inner">
     <a class="brand" href="index.html" aria-label="FTL">
       <span class="brand-mark">FTL</span>
-      <span class="brand-text"><span class="brand-name">FTL</span><span class="brand-sub" data-i18n="brand.sub">Freestanding Template Library · v0.6.1-beta</span></span>
+      <span class="brand-text"><span class="brand-name">FTL</span><span class="brand-sub" data-i18n="brand.sub">Freestanding Template Library · v0.6.2-beta</span></span>
     </a>
     <nav class="nav" id="primary-nav" aria-label="Primary">
       <a href="index.html" data-nav="index" data-i18n="nav.index">Overview</a>
@@ -42,7 +42,7 @@
     <div class="wrap">
       <nav class="crumbs" aria-label="Breadcrumb"><a href="index.html" data-i18n="crumbs.ftl">FTL</a><span>/</span><span data-i18n="nav.benchmarks">Benchmarks</span></nav>
       <h1 class="page-title" data-i18n="bench.title">Measured benchmarks</h1>
-      <p class="page-lead" data-i18n="bench.lead">Current-run measurements and earlier ranges for memory, containers, parallel scheduling, highload reactor server (1 to 10K connections), the native ftl::nt layer, crypto and the frame codec — plus external STL alternatives (Abseil, Boost, Rust 1.100.1, mimalloc, Boost.Asio). Numbers come from one noisy host and are reported as ranges, medians or single best-of-N outcomes, never as guarantees. External container/allocator rows are medians of 7 trials; Asio loopback is the median of 3 repeats per configuration (the script runs both 4c/2w and 8c/4w). Where the current run differs from the previous range, both are shown.</p>
+      <p class="page-lead" data-i18n="bench.lead">Current-run measurements and earlier ranges for memory, containers, parallel scheduling, highload reactor server and separate-process BenchNetScale HTTP keep-alive (FTL epoll/io_uring vs pipeline-safe Boost.Asio), the native ftl::nt layer, crypto and the frame codec — plus external STL alternatives (Abseil, Boost, Rust 1.100.1, mimalloc, Boost.Asio). Numbers come from one noisy host and are reported as ranges, medians or single best-of-N outcomes, never as guarantees. External container/allocator rows are medians of 7 trials; BenchAsio and BenchNetScale use 3 repeats per configuration, separate server/client processes for BenchNetScale with byte-wise validation, checksum and idle checks. Where the current run differs from the previous range, both are shown; superseded numbers are marked historical.</p>
       <div class="page-meta">
         <span class="meta-item">AMD Ryzen 9 7845HX · 12C/24T</span>
         <span class="meta-item">Linux x86-64 · GCC 16.2 / Clang 23</span>
@@ -61,7 +61,8 @@
         <span class="notice-tag" data-i18n="bench.notice.tag">Read first</span>
         <div>
           <p data-i18n="bench.notice.p1">Host: AMD Ryzen 9 7845HX (12C/24T), Linux x86-64, GCC 16.2 / Clang 23. Release builds use -O3 -DNDEBUG; framework benchmarks pin 12 CPUs. Best-of-N on a noisy machine, so drift between runs is expected.</p>
-          <p data-i18n="bench.notice.p2">Fresh 2026-12-30 external run (same host, GCC 16.2.1 -O3 -DNDEBUG, 7 trials, CPU 2 pinned; Asio loopback unpinned, median of 3 repeats): FTL core wins vector_churn and map_churn against STL/Abseil/Boost/Rust; STL/Abseil/Rust are slower on entity_sim, but Boost is slightly faster there (34.92 vs 35.76 ns/op) and 1.35× faster on command_parse (40.75 vs 54.82). Rust is near parity on command_parse (53.91 vs 54.82); STL/Abseil also beat FTL there. mimalloc wins batch allocation (4.54 vs FTL 5.99 ns/op), malloc and mimalloc edge out FTL on single alloc/free (5.79/5.81 vs 6.30), and Boost.Asio leads loopback keep-alive (286k vs 183k RPS at 4 clients/2 workers, 404k vs 324k at 8 clients/4 workers; script runs both configurations 3 times each). All checksums match; see STRESS_REPORT.md section 11 and README.md.</p>
+          <p data-i18n="bench.notice.p2">Final 2026-12-31 external run (same host, GCC 16.2.1 -O3 -DNDEBUG, 7 trials, CPU 2 pinned; Asio loopback unpinned, median of 3 repeats): FTL core 29.23/40.05/4.06/9.37 ns/op (entity_sim/command_parse/vector_churn/map_churn) vs STL 86.67/52.11/4.25/19.05, Abseil 41.31/47.10/4.59/13.28, Boost 35.07/41.31/4.38/10.96, Rust 118.07/54.27/4.14/22.03. FTL wins 4/4 vs STL/Abseil/Rust; vs Boost, command_parse (40.05 vs 41.31) is parity/slight edge within ±5% noise (previous clean run 42.13 vs 41.64; earlier A/B 38.86–39.68 vs 40.47–41.15), not 1.35×. Geomean speedup FTL vs STL ~1.69×, Abseil ~1.28×, Boost ~1.12×, Rust ~1.90× (Rust std HashMap uses SipHash-1-3; tuned Rust not measured; EASTL not measured). Allocator: batch FTL 5.25 vs malloc 12.58 vs mimalloc 6.95 (mimalloc fluctuates 5.45–6.95); single FTL 5.87 vs malloc 5.70 vs mimalloc 6.52. BenchAsio 4c/2w FTL 253049 vs Asio 266620, 8c/4w FTL 406493 vs Asio 379488 (noisy parity). The 2026-12-30 matrix and old 182k/286k/324k/404k Asio rows are historical. All checksums match; see STRESS_REPORT.md section 11 and README.md.</p>
+          <p data-i18n="bench.notice.p3">Scalable network loopback (Tests/Bench/BenchNetScale.cpp + Tools/run_net_scale.sh, separate server/client processes, 3×1500 ms, errors=0, checksum 0x7a4f9eebdb6f59ef, idle 0%): 2w/4ct/128c/p8 epoll 2,957,301 vs Asio 2,522,912 RPS (1.17×), io_uring 3,231,995 RPS (1.28×, 3 trials min 3,221,403 max 3,338,235); 4w parity 1,979,216 vs 1,986,624; 8w parity 889,420 vs 878,046; 16w/p32 parity 21,022,656 vs 20,828,757 (io_uring 20,874,698, 2×1500 ms). The 1.5× over Asio target was NOT reached; 2.5–3.3M RPS target reached. Caveats: same-host loopback, client CPU ~230–560%, not hardware limit; core async io_uring completion is not mirrored in SF readiness reactor/network; Windows Select is single-worker and not comparable; core/reactor_iocp.hpp is experimental and unintegrated; Wine 11.23 runs are a compatibility probe only (13/13 key exe rc=0, math tests rc=3 on Wine libm sine tolerance, mt_bench pinned rc=0 after FLS fix), not native Windows performance.</p>
         </div>
       </div>
       <div id="bench-tables" class="stack"></div>
@@ -114,10 +115,10 @@
       <div class="two-col">
         <div class="stack">
           <p class="lead" data-i18n="bench.method.p1">All numbers are indicative measurements from a single machine. Speedups compare FTL/SF facilities against STL or single-thread baselines from the same source files; throughput and latency rows are absolute. Current-run and previous-range columns may come from different builds or host load states. Recorded benchmark runs predate the core/SF split and were taken with the full SF build; no separate core-only measurements are claimed here.</p>
-          <p class="lead" data-i18n="bench.method.p2">Parallel results depend on workload shape, element count, executor mode and chunking. At 100M elements light-workload and reduce speedups drop sharply toward memory bandwidth and merge cost. Below the default minParallelCount of 256 elements work runs inline, and pool start + stop overhead dominates small arrays.</p>
+          <p class="lead" data-i18n="bench.method.p2">Parallel results depend on workload shape, element count, executor mode and chunking. At 100M elements light-workload speedups fall below 1× (0.91–0.94×, memory-bound) and reduce drops to ~1.03×. Below the default minParallelCount of 4096 elements work runs inline (override supported; FTL-MT-06 warnings deduplicated per call site); 4096 elements is the dispatch cliff (~103× queue/wake overhead), and pool start + stop is ~0.072 ms p50 / 0.094 ms p99 at 24 workers.</p>
           <p class="lead" data-i18n="bench.method.p3">AES-256-GCM results use the software GHASH path on the measured run. Crypto is experimental and unaudited. Frame encode + decode timing covers the 256 B payload frame loop with checksum validation.</p>
           <p class="lead" data-i18n="bench.method.p4">Native layer numbers come from Tests/NtBench.cpp on the same one noisy host: measured, not a guarantee. Bypassing libc is not generally faster — raw gettid is ~211 vs ~227 ns (~7%), raw clock_gettime is ~266.75 vs vDSO ~15.54 ns (~17.16× slower), mmap/munmap is within noise, and NativeAllocator is ~19.5–19.9 ns/small alloc vs ftl::mt::alloc 2.59–2.95 ns and malloc 4.54–11.49 ns (large blocks slower). Use ftl::nt for direct OS control and portability, and keep ftl::mt::alloc on hot allocation paths.</p>
-          <p class="lead" data-i18n="bench.method.p5">Highload reactor measurements use Tests/ReactorBench.cpp: 3 s per case, 24 hardware threads, all_workers = 8, client_threads = 8, same-process loopback client+server and native io_uring where available. C1K 8-worker throughput includes client/loopback contribution; poll fallback is limited to 1024 fds; numbers vary run-to-run on one noisy host (previous run C10K 8w epoll 755243 / io_uring 747718 RPS, C1K 8w 1002623 RPS) and are not a hardware limit or guarantee.</p>
+          <p class="lead" data-i18n="bench.method.p5">Historical highload reactor measurements (2026-12-30) use Tests/ReactorBench.cpp: 3 s per case, 24 hardware threads, all_workers = 8, client_threads = 8, same-process loopback client+server and native io_uring where available; C1K 8-worker throughput includes client/loopback contribution, poll fallback is limited to 1024 fds, and those rows are retained as historical (C10K 8w epoll 734521 / io_uring 726902 RPS; prior 755243/747718). Current scalable network numbers use Tests/Bench/BenchNetScale.cpp + Tools/run_net_scale.sh: separate server/client processes, loopback, 3×1500 ms, byte-wise validation, checksum, CPU and idle checks, 1.5× over Asio target not reached (max ~1.28× at 2w/p8 io_uring).</p>
         </div>
         <div class="stack">
           <div class="code-card">
@@ -132,7 +133,8 @@ ctest --test-dir build --output-on-failure
 ./build/algorithms_bench
 ./build/nt_bench
 ./build/reactor_bench
-sh Tools/run_external_compare.sh</code></pre>
+sh Tools/run_external_compare.sh
+sh Tools/run_net_scale.sh</code></pre>
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -151,7 +153,7 @@ sh Tools/run_external_compare.sh</code></pre>
     <div class="footer-grid">
       <div class="footer-brand">
         <span class="brand-mark">FTL</span>
-        <p data-i18n="footer.about">FTL — Freestanding Template Library (v0.6.1-beta): header-first C++20 runtime with two release paths — core ftl.hpp + ftl_core (ftl::vector, ftl::string, ftl::deque, ftl::list, ftl::hashMap, zero SF checks, contracts or logs) and optional ftl_sf.hpp + ftl SF layer (checked containers, smart pointers, bilingual EN/RU diagnostics, contracts, Scheduler/parallel; Debug fail-fast trap and layer/namespace advisor SF-LAYER-XX, Release SF holds bugs via soft containment for stability so the program stays alive). Includes print/input, conversion/random/time helpers, highload reactor server, algorithms, experimental crypto with 172304-check vector audit, native syscalls, OS wrappers and math. Zero STL/CRT in library and app code (Tests and opt-in Bridge/StlBridge.hpp may use std). Verified on Linux x86-64 usermode. Repository references: README.md, FOR_LLM.md, CRYPTO_AUDIT.md and STRESS_REPORT.md.</p>
+        <p data-i18n="footer.about">FTL — Freestanding Template Library (v0.6.2-beta): header-first C++20 runtime with two release paths — core ftl.hpp + ftl_core (ftl::vector, ftl::string, ftl::deque, ftl::list, ftl::hashMap, zero SF checks, contracts or logs) and optional ftl_sf.hpp + ftl SF layer (checked containers, smart pointers, bilingual EN/RU diagnostics, contracts, Scheduler/parallel; Debug fail-fast trap and layer/namespace advisor SF-LAYER-XX, Release SF holds bugs via soft containment for stability so the program stays alive). Includes print/input, conversion/random/time helpers, highload reactor server, algorithms, experimental crypto with 172304-check vector audit, native syscalls, OS wrappers and math. Zero STL/CRT in library and app code (Tests and opt-in Bridge/StlBridge.hpp may use std). Verified on Linux x86-64 usermode. Repository references: README.md, FOR_LLM.md, CRYPTO_AUDIT.md and STRESS_REPORT.md.</p>
       </div>
       <div class="footer-col">
         <span class="footer-title" data-i18n="footer.manual">Manual</span>
@@ -169,7 +171,7 @@ sh Tools/run_external_compare.sh</code></pre>
       </div>
       <div class="footer-col">
         <span class="footer-title" data-i18n="footer.status">Status</span>
-        <span data-i18n="footer.st1">Beta v0.6.1-beta · C++20 · -fno-exceptions -fno-rtti</span>
+        <span data-i18n="footer.st1">Beta v0.6.2-beta · C++20 · -fno-exceptions -fno-rtti</span>
         <span data-i18n="footer.st2">Verified: Linux x86-64 usermode</span>
         <span data-i18n="footer.st3">Crypto: experimental, unaudited</span>
       </div>

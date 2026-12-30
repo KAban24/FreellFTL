@@ -201,7 +201,7 @@ void BenchStartupAndSmall(Executor& executor) {
                 Percentile(startSamples, 0.50) * 1.0e3,
                 Percentile(startSamples, 0.99) * 1.0e3);
 
-    const Size sizes[5] = {1, 16, 64, 1024, 10000};
+    const Size sizes[9] = {1, 16, 64, 512, 1024, 2048, 4095, 4096, 10000};
     std::printf("%-34s %10s %10s %9s\n", "small array", "loop p50 ns",
                 "par p50 ns", "ratio");
     for (Size count : sizes) {

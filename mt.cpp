@@ -388,8 +388,6 @@ Size gMtArenaUsed = 0;
 
 Atomic<UintPtr> gMtSmallBase{0};
 Atomic<Size> gMtSmallExtent{0};
-thread_local ThreadCache* gThreadCachePtr = nullptr;
-thread_local ThreadCache gThreadCacheStorage;
 
 namespace {
 constexpr ThreadCache MakeRetiredThreadCache() noexcept {
@@ -399,22 +397,42 @@ constexpr ThreadCache MakeRetiredThreadCache() noexcept {
     }
     return cache;
 }
+
+#if defined(FTL_MT_PLATFORM_WINDOWS)
+// Windows TLS teardown can free emutls/native storage before FLS callbacks
+// run. Own the cache in a TLS object whose destructor flushes it while its
+// storage is still alive, and never register the TLS address with the OS.
+struct ThreadCacheSlot {
+    ThreadCache Cache;
+    bool Active;
+
+    ThreadCacheSlot() noexcept : Cache{}, Active(false) {}
+    ~ThreadCacheSlot() noexcept {
+        if (Active) {
+            Active = false;
+            Cache.Flush();
+            gThreadCachePtr = &gMtRetiredCache;
+        }
+    }
+};
+
+thread_local ThreadCacheSlot gThreadCacheSlot;
+#else
+thread_local ThreadCache gThreadCacheStorage;
+#endif
 } // namespace
 
 constinit ThreadCache gMtRetiredCache = MakeRetiredThreadCache();
 
 namespace {
-#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX) || \
-    defined(FTL_MT_PLATFORM_WINDOWS)
+#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX)
 void FlushThreadCacheOnExit(ThreadCache* cache) noexcept {
     if (cache != nullptr && cache != &gMtRetiredCache) {
         cache->Flush();
     }
     gThreadCachePtr = &gMtRetiredCache;
 }
-#endif
 
-#if defined(FTL_MT_PLATFORM_LINUX) || defined(FTL_MT_PLATFORM_POSIX)
 OnceFlag gThreadCacheCleanupOnce;
 pthread_key_t gThreadCacheKey;
 bool gThreadCacheKeyReady = false;
@@ -432,26 +450,7 @@ bool EnsureThreadCacheCleanup() noexcept {
     });
     return gThreadCacheKeyReady;
 }
-#elif defined(FTL_MT_PLATFORM_WINDOWS)
-OnceFlag gThreadCacheCleanupOnce;
-DWORD gThreadCacheFlsIndex = FLS_OUT_OF_INDEXES;
-bool gThreadCacheFlsReady = false;
-
-void NTAPI ThreadCacheFlsCallback(PVOID pointer) {
-    FlushThreadCacheOnExit(static_cast<ThreadCache*>(pointer));
-}
-
-bool EnsureThreadCacheCleanup() noexcept {
-    call_once(gThreadCacheCleanupOnce, []() noexcept {
-        const DWORD index = FlsAlloc(&ThreadCacheFlsCallback);
-        if (index != FLS_OUT_OF_INDEXES) {
-            gThreadCacheFlsIndex = index;
-            gThreadCacheFlsReady = true;
-        }
-    });
-    return gThreadCacheFlsReady;
-}
-#else
+#elif !defined(FTL_MT_PLATFORM_WINDOWS)
 bool EnsureThreadCacheCleanup() noexcept { return false; }
 #endif
 } // namespace
@@ -460,6 +459,12 @@ ThreadCache* InitThreadCache() noexcept {
     if (gThreadCachePtr == &gMtRetiredCache) {
         return &gMtRetiredCache;
     }
+#if defined(FTL_MT_PLATFORM_WINDOWS)
+    ThreadCache& cache = gThreadCacheSlot.Cache;
+    gThreadCacheSlot.Active = true;
+    gThreadCachePtr = &cache;
+    return gThreadCachePtr;
+#else
     if (!EnsureThreadCacheCleanup()) {
         gThreadCachePtr = &gMtRetiredCache;
         return gThreadCachePtr;
@@ -469,14 +474,10 @@ ThreadCache* InitThreadCache() noexcept {
         gThreadCachePtr = &gMtRetiredCache;
         return gThreadCachePtr;
     }
-#elif defined(FTL_MT_PLATFORM_WINDOWS)
-    if (FlsSetValue(gThreadCacheFlsIndex, &gThreadCacheStorage) == 0) {
-        gThreadCachePtr = &gMtRetiredCache;
-        return gThreadCachePtr;
-    }
 #endif
     gThreadCachePtr = &gThreadCacheStorage;
     return gThreadCachePtr;
+#endif
 }
 
 Size DefaultLargeSlack(Size total, Size page) noexcept {
@@ -581,6 +582,9 @@ MtSegment* CarveSegment(Uint32 cls) noexcept {
     segment->BlockSize = static_cast<Uint32>(blockSize);
     segment->Capacity = static_cast<Uint32>(
         (segmentSize - kMtSegmentHeaderSize) / blockSize);
+    segment->Reciprocal = ftl::detail::kClassReciprocalMap.Values[cls];
+    segment->MaxRelative = static_cast<Uint32>(
+        kMtSegmentSize - kMtSegmentHeaderSize - blockSize);
     gMtArenaUsed += segmentSize;
     gMtSmallExtent.store(gMtArenaUsed, MemoryOrder::Release);
     return segment;

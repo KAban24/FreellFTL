@@ -300,7 +300,11 @@ static void testFs(void) {
 static void testNet(void) {
     CHECK(ftlProtocolSupported(ftlProtocolTcp) == 1);
     CHECK(ftlProtocolSupported(ftlProtocolUdp) == 1);
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+    CHECK(ftlProtocolSupported(ftlProtocolIpc) == 0);
+#else
     CHECK(ftlProtocolSupported(ftlProtocolIpc) == 1);
+#endif
     CHECK(ftlProtocolSupported(ftlProtocolHttps) == 0);
     CHECK(strcmp(ftlProtocolName(ftlProtocolTcp), "tcp") == 0);
 

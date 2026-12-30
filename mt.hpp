@@ -716,7 +716,9 @@ struct alignas(16) MtSegment {
     Uint32 ClassIndex;
     Uint32 BlockSize;
     Uint32 Capacity;
-    Uint64 Pad[6];
+    Uint32 Reciprocal;
+    Uint32 MaxRelative;
+    Uint64 Pad[5];
 };
 static_assert(sizeof(MtSegment) == kMtSegmentHeaderSize,
               "MtSegment header layout changed");
@@ -756,7 +758,7 @@ AllocStats MtDebugStats() noexcept;
 
 #else
 
-extern thread_local ThreadCache* gThreadCachePtr;
+inline thread_local ThreadCache* gThreadCachePtr = nullptr;
 extern ThreadCache gMtRetiredCache;
 ThreadCache* InitThreadCache() noexcept;
 inline ThreadCache* GetThreadCache() noexcept {
@@ -797,36 +799,26 @@ inline bool ValidateSmallPointer(const void* pointer, UintPtr base, Size extent,
                                  const MtSegment** outSegment,
                                  Uint32* outClass) noexcept {
     const UintPtr address = reinterpret_cast<UintPtr>(pointer);
-    if (extent == 0 || address - base >= extent) {
+    if (address - base >= extent) {
         return false;
     }
+    // Carved segments cover the whole [base, base + extent) range, so the
+    // range check above guarantees a committed segment header at the base.
     const MtSegment* segment = reinterpret_cast<const MtSegment*>(
         address & ~kMtSegmentMask);
-    if (segment->Magic != kMtSegmentMagic) {
-        return false;
-    }
     const Uint32 cls = segment->ClassIndex;
     if (cls >= kMtNumClasses) {
         return false;
     }
     const Size blockSize = static_cast<Size>(segment->BlockSize);
-    if (blockSize == 0 || blockSize != ftl::detail::kClassSizes[cls]) {
-        return false;
-    }
-    const UintPtr segmentAddress = reinterpret_cast<UintPtr>(segment);
-    if (address < segmentAddress + kMtSegmentHeaderSize) {
-        return false;
-    }
-    const Size relative =
-        static_cast<Size>(address - (segmentAddress + kMtSegmentHeaderSize));
-    const Size capacity = static_cast<Size>(segment->Capacity);
-    if (capacity == 0 || relative >= capacity * blockSize) {
+    const Size relative = static_cast<Size>(
+        address - reinterpret_cast<UintPtr>(segment) - kMtSegmentHeaderSize);
+    if (relative > static_cast<Size>(segment->MaxRelative)) {
         return false;
     }
     const Size quotient = static_cast<Size>(
         (static_cast<Uint64>(relative) *
-         static_cast<Uint64>(ftl::detail::kClassReciprocalMap.Values[cls])) >>
-        32u);
+         static_cast<Uint64>(segment->Reciprocal)) >> 32u);
     if (relative != quotient * blockSize) {
         return false;
     }
@@ -838,9 +830,6 @@ inline bool ValidateSmallPointer(const void* pointer, UintPtr base, Size extent,
 inline bool ClassifySmall(const void* pointer, ThreadCache* cache,
                           Uint32* outClass) noexcept {
     const Size extent = gMtSmallExtent.load(MemoryOrder::Acquire);
-    if (extent == 0) {
-        return false;
-    }
     UintPtr base = cache->SmallBase;
     if (base == 0) {
         base = gMtSmallBase.load(MemoryOrder::Relaxed);
@@ -854,9 +843,6 @@ inline bool ClassifySmall(const void* pointer, ThreadCache* cache,
 
 inline bool SmallSegment(const void* pointer, const MtSegment** outSegment) noexcept {
     const Size extent = gMtSmallExtent.load(MemoryOrder::Acquire);
-    if (extent == 0) {
-        return false;
-    }
     const UintPtr base = gMtSmallBase.load(MemoryOrder::Relaxed);
     Uint32 cls = 0;
     return ValidateSmallPointer(pointer, base, extent, outSegment, &cls);

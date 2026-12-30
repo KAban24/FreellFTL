@@ -160,7 +160,12 @@ void TestMultiWorkerAcceptAndEcho() {
     ServerConfig config = BaseConfig(2, 128);
     config.Context = &context;
     HighloadServer<EchoCtxHandler> server(config);
-    CHECK(server.WorkerCount() == 2);
+#if defined(_WIN32)
+    constexpr u32 kExpectedWorkers = 1;
+#else
+    constexpr u32 kExpectedWorkers = 2;
+#endif
+    CHECK(server.WorkerCount() == kExpectedWorkers);
     CHECK(server.Start() == ReactorError::None);
     CHECK(server.IsRunning());
     CHECK(server.Port() != 0);
@@ -189,17 +194,21 @@ void TestMultiWorkerAcceptAndEcho() {
     CHECK(stats.Requests >= static_cast<u64>(kConnections));
     CHECK(stats.BytesRead >= static_cast<u64>(kConnections));
     CHECK(stats.BytesWritten >= static_cast<u64>(kConnections));
-    CHECK(stats.Workers == 2);
+    CHECK(stats.Workers == kExpectedWorkers);
     CHECK(context.WorkerAccepts[0].load() > 0);
+#if !defined(_WIN32)
     CHECK(context.WorkerAccepts[1].load() > 0);
+#endif
     CHECK(server.WorkerStatsFor(0).Accepted > 0);
+#if !defined(_WIN32)
     CHECK(server.WorkerStatsFor(1).Accepted > 0);
+#endif
     CHECK(context.Closes.load() >= static_cast<u64>(kConnections));
     CHECK(server.WakeWorker(0) == ReactorError::None);
     CHECK(server.WakeAll() == ReactorError::None);
     CHECK(server.Stop() == ReactorError::None);
     CHECK(!server.IsRunning());
-    CHECK(server.Stats().Workers == 2);
+    CHECK(server.Stats().Workers == kExpectedWorkers);
     std::printf("[ OK ] multi-worker SO_REUSEPORT accept/echo (%llu w0 / %llu w1)\n",
                 static_cast<unsigned long long>(
                     context.WorkerAccepts[0].load()),
@@ -209,6 +218,10 @@ void TestMultiWorkerAcceptAndEcho() {
 
 template <typename Backend>
 void TestExplicitBackendEcho(const char* name) {
+    if constexpr (!Backend::kAvailable) {
+        std::printf("[SKIP] explicit backend echo %s unavailable\n", name);
+        return;
+    }
     EchoCtx context;
     ServerConfig config = BaseConfig(1, 32);
     config.Context = &context;
@@ -668,7 +681,9 @@ void TestFrameCodecAcrossWorkers() {
     }
     CHECK(frameTotal == static_cast<u64>(kClients));
     CHECK(context.Frames[0].load() > 0);
+#if !defined(_WIN32)
     CHECK(context.Frames[1].load() > 0);
+#endif
     CHECK(server.Stop() == ReactorError::None);
     std::printf("[ OK ] frame codec zero-copy across workers\n");
 }
@@ -744,6 +759,10 @@ void TestGracefulStopRestartAndInvalidConfig() {
 
 template <typename Backend>
 void RunHalfCloseStream(const char* name) {
+    if constexpr (!Backend::kAvailable) {
+        std::printf("[SKIP] half-close stream %s unavailable\n", name);
+        return;
+    }
     LineCtx context;
     ServerConfig config = BaseConfig(1, 16);
     config.Context = &context;
@@ -771,6 +790,10 @@ void RunHalfCloseStream(const char* name) {
 
 template <typename Backend>
 void RunHalfCloseFrame(const char* name) {
+    if constexpr (!Backend::kAvailable) {
+        std::printf("[SKIP] half-close frame %s unavailable\n", name);
+        return;
+    }
     FrameCtx context;
     ServerConfig config = BaseConfig(1, 16);
     config.Context = &context;
@@ -842,6 +865,10 @@ struct OneLineHandler {
 
 template <typename Backend>
 void RunPartialConsumePipeline(const char* name) {
+    if constexpr (!Backend::kAvailable) {
+        std::printf("[SKIP] partial-consume pipeline %s unavailable\n", name);
+        return;
+    }
     OneLineCtx context;
     ServerConfig config = BaseConfig(1, 16);
     config.Context = &context;
@@ -994,6 +1021,73 @@ void TestSlowlorisAndProcessingTimeouts() {
         CHECK(server.Stop() == ReactorError::None);
     }
     std::printf("[ OK ] slowloris and processing timeouts\n");
+}
+
+struct SlowReplyCtx {
+    std::atomic<u64> Replies{0};
+};
+
+struct SlowReplyHandler {
+    SlowReplyCtx* ContextOf(WorkerContext& worker) noexcept {
+        return static_cast<SlowReplyCtx*>(worker.Config().Context);
+    }
+    void OnOpen(WorkerContext&, Connection& conn) noexcept {
+        conn.SetPhase(ConnectionPhase::Processing);
+    }
+    usize OnData(WorkerContext& worker, Connection& conn,
+                 ByteSpan data) noexcept {
+        std::this_thread::sleep_for(std::chrono::milliseconds(90));
+        (void)conn.Send(data);
+        ContextOf(worker)->Replies.fetch_add(1, std::memory_order_relaxed);
+        return data.Length;
+    }
+};
+
+void TestDirectSendPhaseTimer() {
+    SlowReplyCtx context;
+    ServerConfig config = BaseConfig(1, 16);
+    config.Context = &context;
+    config.ProcessingTimeoutMs = 100;
+    config.IdleTimeoutMs = 0;
+    HighloadServer<SlowReplyHandler> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    CHECK(stream.SendAll("a", 1, 2000).Ok());
+    char reply = 0;
+    CHECK(stream.RecvExact(&reply, 1, 2000).Ok());
+    CHECK(reply == 'a');
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(stream.SendAll("b", 1, 2000).Ok());
+    reply = 0;
+    CHECK(stream.RecvExact(&reply, 1, 2000).Ok());
+    CHECK(reply == 'b');
+    CHECK(WaitUntil([&] { return context.Replies.load() >= 2; }, 2000));
+    (void)stream.Close();
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] direct-send phase timer reset\n");
+}
+
+void TestBackendCapacityClamp() {
+    EchoCtx context;
+    ServerConfig config = BaseConfig(1, 64);
+    config.Context = &context;
+    HighloadServer<EchoCtxHandler, SelectBackend<16>> server(config);
+    CHECK(server.Start() == ReactorError::None);
+    CHECK(server.Config().MaxConnectionsPerWorker == 15);
+    CHECK(server.IsRunning());
+    const Address target = Address::LoopbackIpv4(server.Port());
+    TcpStream stream;
+    CHECK(TcpStream::Connect(target, &stream, 2000).Ok());
+    CHECK(stream.SendAll("cap", 3, 2000).Ok());
+    char reply[3] = {};
+    CHECK(stream.RecvExact(reply, 3, 2000).Ok());
+    CHECK(std::memcmp(reply, "cap", 3) == 0);
+    (void)stream.Close();
+    CHECK(WaitUntil([&] { return server.Stats().Closed >= 1; }, 2000));
+    CHECK(server.Stop() == ReactorError::None);
+    std::printf("[ OK ] backend capacity clamp\n");
 }
 
 struct OpenDrainCtx {
@@ -1273,6 +1367,10 @@ private:
 static_assert(ReactorBackend<FlakyEpollBackend>);
 
 void TestWorkerWaitErrorResilience() {
+#if defined(_WIN32)
+    std::printf("[SKIP] worker retries transient Wait errors (Windows select)\n");
+    return;
+#else
     EchoCtx context;
     ServerConfig config = BaseConfig(1, 16);
     config.Context = &context;
@@ -1290,6 +1388,7 @@ void TestWorkerWaitErrorResilience() {
     CHECK(WaitUntil([&] { return server.Stats().Closed >= 1; }, 2000));
     CHECK(server.Stop() == ReactorError::None);
     std::printf("[ OK ] worker retries transient Wait errors\n");
+#endif
 }
 
 #if defined(_WIN32)
@@ -1430,6 +1529,8 @@ int main() {
     RunPartialConsumePipeline<PollBackend<1024>>("poll");
     TestWriteTimeout();
     TestSlowlorisAndProcessingTimeouts();
+    TestDirectSendPhaseTimer();
+    TestBackendCapacityClamp();
     TestOnOpenLargeSendDrain();
     TestIoUringFaultInjection();
     TestBackendFallbackReporting();

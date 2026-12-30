@@ -521,6 +521,34 @@ void TestString() {
     }
 
     {
+        const char withNul[] = "0123\0" "56789abc";
+        ftl::string embedded;
+        CHECK(embedded.append(withNul, 13));
+        CHECK(embedded.size() == 13);
+        CHECK(embedded.capacity() > ftl::string::kInlineCapacity);
+        CHECK(embedded.data()[13] == '\0');
+        CHECK(std::memcmp(embedded.data(), withNul, 13) == 0);
+
+        ftl::string extended("ab");
+        CHECK(extended.append("0123456789abc", 13));
+        CHECK(extended.size() == 15);
+        CHECK(extended == "ab0123456789abc");
+        CHECK(extended.data()[15] == '\0');
+
+        ftl::string staleExtended("ab");
+        staleExtended.data()[9] = 'Z';
+        CHECK(staleExtended.append("0123456789abc", 13));
+        CHECK(staleExtended == "ab0123456789abc");
+        for (size_t i = staleExtended.size(); i < 16; ++i) {
+            CHECK(staleExtended.data()[i] == '\0');
+        }
+
+        ftl::string selfAlias("0123456789");
+        CHECK(selfAlias.append(selfAlias.data() + 1, 5));
+        CHECK(selfAlias == "012345678912345");
+    }
+
+    {
         ftl::string mutatedNul("abcdefghij");
         mutatedNul.data()[3] = '\0';
         CHECK(mutatedNul.size() == 3);
@@ -2453,6 +2481,76 @@ void TestHashSpread() {
         const ftl::Size next =
             ftl::hash<ftl::Uint64>{}(1024u + offset);
         CHECK((block ^ next) < 4u);
+    }
+
+    {
+        bool fingerprints[128] = {};
+        ftl::Size fingerprintCount = 0;
+        for (ftl::Uint64 i = 0; i < 256; ++i) {
+            const ftl::Uint8 fingerprint =
+                ftl::hash_detail::FingerprintByte(
+                    ftl::hash<ftl::Uint64>{}(i * 4u));
+            CHECK((fingerprint & 0x80u) != 0);
+            const ftl::Size slot = static_cast<ftl::Size>(fingerprint & 0x7Fu);
+            if (!fingerprints[slot]) {
+                fingerprints[slot] = true;
+                ++fingerprintCount;
+            }
+        }
+        CHECK(fingerprintCount > 100);
+    }
+    {
+        bool fingerprints[128] = {};
+        ftl::Size fingerprintCount = 0;
+        for (ftl::Uint64 cellX = 0; cellX < 32; ++cellX) {
+            for (ftl::Uint64 cellY = 0; cellY < 32; ++cellY) {
+                const ftl::Uint64 key = (cellX << 32u) | cellY;
+                const ftl::Uint8 fingerprint =
+                    ftl::hash_detail::FingerprintByte(
+                        ftl::hash<ftl::Uint64>{}(key));
+                CHECK((fingerprint & 0x80u) != 0);
+                const ftl::Size slot =
+                    static_cast<ftl::Size>(fingerprint & 0x7Fu);
+                if (!fingerprints[slot]) {
+                    fingerprints[slot] = true;
+                    ++fingerprintCount;
+                }
+            }
+        }
+        CHECK(fingerprintCount > 110);
+    }
+    {
+        bool seenSlots[512] = {};
+        ftl::Size slotCount = 0;
+        ftl::hash<ftl::string> hasher;
+        for (ftl::Uint32 i = 0; i < 256; ++i) {
+            char buffer[8];
+            ftl::Size len = 0;
+            buffer[len++] = 'k';
+            if (i >= 100u) {
+                buffer[len++] = static_cast<char>('0' + i / 100u);
+            }
+            if (i >= 10u) {
+                buffer[len++] =
+                    static_cast<char>('0' + (i / 10u) % 10u);
+            }
+            buffer[len++] = static_cast<char>('0' + i % 10u);
+            const ftl::Size slot =
+                static_cast<ftl::Size>(
+                    hasher(ftl::string(buffer, len))) & 511u;
+            if (!seenSlots[slot]) {
+                seenSlots[slot] = true;
+                ++slotCount;
+            }
+        }
+        CHECK(slotCount > 180);
+        ftl::string inlineKey("k123");
+        ftl::string heapKey("k123");
+        CHECK(heapKey.reserve(64));
+        CHECK(hasher(inlineKey) == hasher(heapKey));
+        const char withNul[] = {'a', '\0'};
+        CHECK(hasher(ftl::string("a")) !=
+              hasher(ftl::string(withNul, 2)));
     }
 }
 

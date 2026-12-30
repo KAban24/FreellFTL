@@ -13,7 +13,7 @@ if ! command -v "$CXX" >/dev/null 2>&1; then
     exit 0
 fi
 
-TARGETS="x86_64-linux-gnu aarch64-linux-gnu armv7a-linux-gnueabihf riscv64-linux-gnu aarch64-linux-android armv7a-linux-androideabi wasm32-unknown-emscripten x86_64-apple-darwin arm64-apple-darwin"
+TARGETS="x86_64-linux-gnu aarch64-linux-gnu armv7a-linux-gnueabihf riscv64-linux-gnu aarch64-linux-android armv7a-linux-androideabi wasm32-unknown-emscripten wasm32-wasip1 x86_64-apple-darwin arm64-apple-darwin"
 
 for target in $TARGETS; do
     extra=""

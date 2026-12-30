@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(FTL VERSION 0.6.1 LANGUAGES CXX)
+project(FTL VERSION 0.6.2 LANGUAGES CXX)
 
 option(FTL_BUILD_C_API "Build the FTL C ABI library and C API smoke tests" ON)
 if(FTL_BUILD_C_API)

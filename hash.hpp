@@ -27,10 +27,8 @@ inline u64 HashBytes64(const void* data, usize size) noexcept {
 }
 
 inline usize MixHash64(u64 value) noexcept {
-    u64 block = value >> 2;
-    block *= kHashGolden;
-    block ^= block >> 32;
-    return static_cast<usize>(block ^ (value & 0x3U));
+    const u64 block = (value >> 2) * kHashGolden;
+    return static_cast<usize>((block >> 32) ^ (value & 0x3U));
 }
 
 inline usize MixHashPointer(u64 value) noexcept {
