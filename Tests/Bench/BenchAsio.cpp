@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <netinet/tcp.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -155,10 +157,18 @@ private:
         auto socket = std::make_shared<tcp::socket>(io_);
         acceptor_.async_accept(
             *socket, [this, socket](const boost::system::error_code& error) {
-                if (!error) {
-                    std::make_shared<session>(std::move(*socket))->start();
-                    acceptNext();
+                if (error) {
+                    return;
                 }
+                boost::system::error_code optionError;
+                socket->set_option(tcp::no_delay(true), optionError);
+                if (optionError) {
+                    boost::system::error_code ignored;
+                    socket->close(ignored);
+                } else {
+                    std::make_shared<session>(std::move(*socket))->start();
+                }
+                acceptNext();
             });
     }
 
@@ -249,6 +259,14 @@ int ConnectClient(std::uint16_t port) {
     }
     const int one = 1;
     (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    const timeval timeout{5, 0};
+    if (::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+            0 ||
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+            0) {
+        ::close(fd);
+        return -1;
+    }
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
@@ -266,6 +284,9 @@ bool SendAll(int fd, const char* data, std::size_t length) {
     while (offset < length) {
         const ssize_t sent =
             ::send(fd, data + offset, length - offset, MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) {
+            continue;
+        }
         if (sent <= 0) {
             return false;
         }
@@ -278,6 +299,9 @@ bool ReceiveAll(int fd, char* data, std::size_t length) {
     std::size_t offset = 0;
     while (offset < length) {
         const ssize_t received = ::recv(fd, data + offset, length - offset, 0);
+        if (received < 0 && errno == EINTR) {
+            continue;
+        }
         if (received <= 0) {
             return false;
         }
@@ -286,30 +310,53 @@ bool ReceiveAll(int fd, char* data, std::size_t length) {
     return true;
 }
 
-struct ClientStats {
+struct alignas(64) ClientStats {
     std::uint64_t completed = 0;
     std::uint64_t errors = 0;
+    std::uint64_t contentChecksum = 0;
 };
+static_assert(sizeof(ClientStats) % 64 == 0);
 
 void RunClient(std::uint16_t port, const std::atomic<bool>& stop,
+               const std::atomic<bool>& measure,
                std::atomic<std::uint32_t>& ready, ClientStats* stats) {
     const int fd = ConnectClient(port);
     if (fd < 0) {
-        ++stats->errors;
+        stats->errors = 1;
+        ready.fetch_add(1, std::memory_order_release);
         return;
     }
-    ready.fetch_add(1);
+    ready.fetch_add(1, std::memory_order_release);
     char response[kResponseLen];
+    std::uint64_t completed = 0;
+    std::uint64_t errors = 0;
+    std::uint64_t contentChecksum = 0;
     while (!stop.load(std::memory_order_relaxed)) {
         if (!SendAll(fd, kRequestText, kRequestLen) ||
             !ReceiveAll(fd, response, kResponseLen) ||
             std::memcmp(response, kResponseText, kResponseLen) != 0) {
-            ++stats->errors;
+            ++errors;
             break;
         }
-        ++stats->completed;
+        if (contentChecksum == 0) {
+            // Hash the actual received bytes once per client; every response is
+            // still validated byte-for-byte against kResponseText by memcmp.
+            contentChecksum = 0xCBF29CE484222325ULL;
+            for (std::size_t i = 0; i < kResponseLen; ++i) {
+                contentChecksum = Mix(
+                    contentChecksum,
+                    static_cast<std::uint64_t>(
+                        static_cast<unsigned char>(response[i])));
+            }
+        }
+        if (measure.load(std::memory_order_relaxed)) {
+            ++completed;
+        }
     }
     ::close(fd);
+    stats->completed = completed;
+    stats->errors = errors;
+    stats->contentChecksum = contentChecksum;
 }
 
 } // namespace
@@ -369,12 +416,14 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<bool> stop{false};
+    std::atomic<bool> measure{false};
     std::atomic<std::uint32_t> ready{0};
     std::vector<ClientStats> stats(static_cast<std::size_t>(clients));
     std::vector<std::thread> threads;
     for (int i = 0; i < clients; ++i) {
         threads.emplace_back([&, i]() {
-            RunClient(port, stop, ready, &stats[static_cast<std::size_t>(i)]);
+            RunClient(port, stop, measure, ready,
+                      &stats[static_cast<std::size_t>(i)]);
         });
     }
     const auto waitStart = std::chrono::steady_clock::now();
@@ -384,33 +433,38 @@ int main(int argc, char** argv) {
                std::chrono::seconds(5)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    // Warmup, then discard counts and measure the steady-state interval.
+    // Warmup runs with measure=false, so clients keep local counters and no
+    // shared counter is reset while workers are running.
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    for (auto& entry : stats) {
-        entry.completed = 0;
-        entry.errors = 0;
-    }
     const auto start = std::chrono::steady_clock::now();
+    measure.store(true, std::memory_order_relaxed);
     std::this_thread::sleep_for(std::chrono::milliseconds(measureMs));
+    const auto end = std::chrono::steady_clock::now();
+    measure.store(false, std::memory_order_relaxed);
     stop.store(true, std::memory_order_relaxed);
     for (auto& thread : threads) {
         if (thread.joinable()) {
             thread.join();
         }
     }
-    const auto end = std::chrono::steady_clock::now();
     std::uint64_t completed = 0;
     std::uint64_t errors = 0;
+    std::uint64_t responseChecksum = 0;
     for (const auto& entry : stats) {
         completed += entry.completed;
         errors += entry.errors;
+        if (entry.contentChecksum != 0) {
+            if (responseChecksum == 0) {
+                responseChecksum = entry.contentChecksum;
+            } else if (responseChecksum != entry.contentChecksum) {
+                ++errors;
+            }
+        }
     }
     const double seconds =
         std::chrono::duration<double>(end - start).count();
     const double rps = seconds > 0.0 ? static_cast<double>(completed) / seconds
                                      : 0.0;
-    const std::uint64_t responseChecksum =
-        Mix(0xCBF29CE484222325ULL, kResponseLen);
     if (ftlServer) {
         ftlServer->stop();
     }

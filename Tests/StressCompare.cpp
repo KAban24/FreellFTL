@@ -4,7 +4,7 @@
 //   STRESS_VARIANT_SF   - FTL SF wrappers (ftl_sf.hpp, ftl)
 //   STRESS_VARIANT_STL  - std containers baseline / hardened builds
 //   STRESS_VARIANT_ABSL - Abseil containers (flat_hash_map, InlinedVector)
-//   STRESS_VARIANT_BOOST - Boost containers (unordered_flat_map, small_vector)
+//   STRESS_VARIANT_BOOST - Boost containers (unordered_flat_map, vector)
 // The FTL workload paths use only FTL types; std is limited to the STL
 // baseline and the timing/output harness.
 
@@ -21,7 +21,7 @@
 #  include "absl/container/flat_hash_map.h"
 #  include "absl/container/inlined_vector.h"
 #elif defined(STRESS_VARIANT_BOOST)
-#  include <boost/container/small_vector.hpp>
+#  include <boost/container/vector.hpp>
 #  include <boost/unordered/unordered_flat_map.hpp>
 #endif
 using U8 = std::uint8_t;
@@ -37,7 +37,7 @@ template <typename T> using BenchVector = absl::InlinedVector<T, 8>;
 template <typename K, typename V>
 using BenchMap = absl::flat_hash_map<K, V>;
 #elif defined(STRESS_VARIANT_BOOST)
-template <typename T> using BenchVector = boost::container::small_vector<T, 8>;
+template <typename T> using BenchVector = boost::container::vector<T>;
 template <typename K, typename V>
 using BenchMap = boost::unordered_flat_map<K, V>;
 #else

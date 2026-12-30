@@ -1,6 +1,6 @@
 # FTL Stress and Safety Comparison Report
 
-Date: 2026-12-21 (v0.4.0 extreme suite added; v0.2.0 core/STL rerun and 2026-12-20 full 7-variant matrix retained)
+Date: 2026-12-21 (v0.4.0 extreme suite added; v0.2.0 core/STL rerun and 2026-12-20 full 7-variant matrix retained; section 11 external-alternatives rerun updated 2026-12-30)
 Repository: FTL (`v0.4.0-beta`)
 Baseline: FTL v0.4.0-beta (stress matrix baseline v0.2.0-beta). Scope of this report: `Tests/StressCompare.cpp`, `Tests/StressSafetyProbe.cpp`, `Tests/StressCompare.rs`, `STRESS_REPORT.md`.
 
@@ -229,14 +229,13 @@ Notes for STL:
 
 ## 7. Rust status and architectural comparison
 
-- Local check: `command -v rustc` and `command -v cargo` produced no path. Rust is not installed; Rust performance and safety probes were not measured and no numbers are claimed.
-- `Tests/StressCompare.rs` contains an unbuilt Rust standard-library equivalent of the four workloads for users with a Rust toolchain (`rustc -O Tests/StressCompare.rs`). It was not compiled locally because `rustc` is absent, so it must be compiled and validated before using its output.
-- Architectural comparison only:
+- Measured on 2026-12-30 with `rustc 1.100.1 (20ddd0171 2026-11-25) (Fedora 1.100.1-1.fc45)` on the same host; `Tests/StressCompare.rs` compiled and matched all four checksums. The harness reuses its line and token buffers and writes integers without intermediate `String` allocations (`std::fmt::Write` into one buffer). Results are in section 11.1: Rust std is slower than FTL on `entity_sim` (116.19 vs 35.76 ns/op) and `map_churn` (22.16 vs 9.74), close on `vector_churn` (4.19 vs 3.98), and near parity on `command_parse` (53.91 vs 54.82 ns/op = 1.02× faster than FTL after the harness fix). One noisy host only.
+- Architectural comparison:
   - Release-mode Rust indexing (`Vec`, slices, `HashMap` indexing) performs bounds checks and panics on violation (fail-fast comparable to abort, not SF soft containment); `get` returns `Option`.
   - Rust safe heap allocation failure aborts by default in `std`; fallible allocation APIs (`try_reserve`) are explicit.
   - Safe Rust prevents double-free/use-after-free/invalid-free without `unsafe`; raw allocator tracking comparable to SF HARD is only needed in `unsafe` code or custom allocators.
   - Rust integer overflow panics in debug builds and wraps in release by default (unless `overflow-checks` is enabled); checked/saturating/wrapping operations are explicit.
-  - Rust `std::HashMap` uses random SipHash keys by default, whereas FTL's core/SF hash map uses a deterministic open-addressed design and mix hash; performance comparisons would be expected to differ by hasher and layout, not just safety tier.
+  - Rust `std::HashMap` uses randomized SipHash keys by default, whereas FTL's core/SF hash map uses a deterministic open-addressed design and mix hash; measured differences reflect layout/hasher as well as safety tier.
 - To approach Rust-level memory safety in FTL, every container access would need checked-by-default APIs (including nullable lookups), no raw ownership escape without an explicit unsafe boundary, allocator/sanitizer cooperation for custom memory, and compile-time enforcement; SF Release soft containment is a stability layer, not an equivalent of Rust's safe subset.
 
 ## 8. Caveats
@@ -248,7 +247,7 @@ Notes for STL:
 - No hardware performance counters or cache profiling were collected; cache/frequency effects explain part of the per-workload variance.
 - FTL core ASan+UBSan probe used a sanitizer-instrumented probe translation unit linked against the normal release `libftl_core.a`; FTL's custom allocator is not ASan malloc memory, so sanitizer coverage of core container misuse is incomplete by construction. STL ASan probe used sanitizer-instrumented STL headers in the probe TU.
 - `Tests/StressSafetyProbe.cpp` disables core dumps for child scenarios; run crashing variants manually with `ulimit -c 0` to avoid system coredump overhead.
-- Rust toolchain is absent; `Tests/StressCompare.rs` is unverified locally and no Rust results exist in this report.
+- Rust is measured on 2026-12-30 (section 11) with `rustc 1.100.1` and matching checksums; its `std::collections::HashMap` uses randomized SipHash keys and the harness now reuses buffers, so treat the near-parity `command_parse` result as one-host evidence rather than a universal claim. Differences under roughly 5–8% (for example Boost vs FTL on `entity_sim` at 2.4% or FTL vs Rust on `command_parse` at 1.7%) are within host noise.
 - Final post-optimization numbers, `CopyBench`/`CryptoBench`/`AlgorithmsBench` tables and the OOP API updates are documented in `README.md`; CMake build/test matrix and audits are summarized in the Verification section there.
 
 Date: 2026-12-21. Host-tested target: Linux x86-64 (AMD Ryzen 9 7845HX), GCC 16.2.1 and Clang 23.1.6.
@@ -405,39 +404,39 @@ Note: the `hft_spsc_mpsc_ring` row below predates a later split into `hft_spsc_r
 
 ## 11. External STL alternatives: Abseil, Boost, Rust, mimalloc, Boost.Asio (2026-12-30)
 
-Measurements taken on the same AMD Ryzen 9 7845HX host, Linux x86-64, GCC 16.2.1 `-O3 -DNDEBUG`, 7 trials pinned to CPU 2 for `StressCompare`/`BenchAlloc`; Boost.Asio loopback unpinned. Toolchains/deps: `rustc 1.100.1 (Fedora)`, Abseil cloned from GitHub HEAD (`absl::flat_hash_map`, `absl::InlinedVector`), Boost 1.88 headers (`boost::unordered_flat_map`, `boost::container::small_vector`, `boost/asio.hpp`), `mimalloc` static library. Sources: `Tests/StressCompare.cpp` (new `STRESS_VARIANT_ABSL`/`STRESS_VARIANT_BOOST`), existing `Tests/StressCompare.rs`, new `Tests/Bench/BenchAlloc.cpp` and `Tests/Bench/BenchAsio.cpp`, automated by `Tools/run_external_compare.sh`. Every variant runs identical deterministic inputs and verifies checksums; verdict is honest, not a marketing claim.
+Measurements taken on the same AMD Ryzen 9 7845HX host, Linux x86-64, GCC 16.2.1 `-O3 -DNDEBUG`, 7 trials pinned to CPU 2 for `StressCompare`/`BenchAlloc`; Boost.Asio loopback unpinned, median of 3 repeats per configuration. Toolchains/deps: `rustc 1.100.1 (Fedora)`, Abseil cloned from GitHub HEAD (`absl::flat_hash_map`, `absl::InlinedVector<T, 8>` with its 8-element inline buffer), Boost 1.88 headers (`boost::unordered_flat_map`, `boost::container::vector<T>` — no inline buffer, `boost/asio.hpp`), `mimalloc` static library. Sources: `Tests/StressCompare.cpp` (`STRESS_VARIANT_ABSL`/`STRESS_VARIANT_BOOST`), `Tests/StressCompare.rs` (reuses line/token buffers and writes integers without intermediate `String`s), `Tests/Bench/BenchAlloc.cpp` and `Tests/Bench/BenchAsio.cpp`, automated by `Tools/run_external_compare.sh`. The script honors `CXX`, builds/runs all available variants, checks exit codes, `errors=0`, every expected workload and checksums, and runs both Asio configurations 3 times each. Every variant runs identical deterministic inputs and verifies checksums; verdict is honest, not a marketing claim.
 
 ### 11.1 Containers/strings: median ns/op (lower is better)
 
 | Workload | FTL core | STL release | Abseil | Boost | Rust std | FTL × vs STL / Abseil / Boost / Rust |
 |---|---:|---:|---:|---:|---:|---|
-| `entity_sim` | **36.65** | 86.28 | 41.33 | 41.06 | 116.26 | 2.35× / 1.13× / 1.12× / 3.17× |
-| `command_parse` | 55.08 | 50.75 | 47.11 | **41.01** | 81.85 | 0.92× / 0.86× / 0.75× / 1.49× |
-| `vector_churn` | **4.07** | 4.25 | 4.59 | 4.50 | 4.21 | 1.04× / 1.13× / 1.10× / 1.03× |
-| `map_churn` | **9.85** | 19.09 | 13.07 | 11.11 | 21.92 | 1.94× / 1.33× / 1.13× / 2.22× |
+| `entity_sim` | 35.76 | 85.70 | 41.55 | **34.92** | 116.19 | 2.40× / 1.16× / 0.98× / 3.25× |
+| `command_parse` | 54.82 | 50.03 | 46.71 | **40.75** | 53.91 | 0.91× / 0.85× / 0.74× / 0.98× |
+| `vector_churn` | **3.98** | 4.36 | 4.57 | 4.30 | 4.19 | 1.10× / 1.15× / 1.08× / 1.05× |
+| `map_churn` | **9.74** | 19.06 | 13.49 | 10.86 | 22.16 | 1.96× / 1.39× / 1.12× / 2.28× |
 
-Checksums identical across all five variants: `0x5c5f339f720a7864`, `0x8066daf0abfd7fed`, `0x175db760ea74ce03`, `0xf9f46d5419f065c0`. FTL core geomean ratio vs STL 1.45×, vs Rust 1.82×, vs Abseil 1.10×, vs Boost 1.01×. Abseil/Boost plug into `BenchVector`/`BenchMap`; both use `std::string` and `std::to_chars`/`from_chars` on the string workload. FTL loses `command_parse` to all three C++ alternatives (Boost is 1.34× faster), wins hash-map/entity/vector workloads; no universal winner.
+Checksums identical across all five variants: `0x5c5f339f720a7864`, `0x8066daf0abfd7fed`, `0x175db760ea74ce03`, `0xf9f46d5419f065c0`. FTL core geomean ratio vs STL 1.47×, vs Abseil 1.12×, vs Rust 1.66×, vs Boost **0.97×** (Boost ~1.03× faster over the four-workload geomean, driven by `entity_sim` and `command_parse`). Abseil/Boost plug into `BenchVector`/`BenchMap`: Abseil uses `absl::InlinedVector<T, 8>` (8-element inline buffer) and `absl::flat_hash_map`; Boost uses `boost::container::vector<T>` (no inline buffer) and `boost::unordered_flat_map`; STL uses `std::vector`/`std::unordered_map`. `command_parse` uses FTL `ftl::string`/`ftl::conv::ToChars`/`TryParse`; STL/Abseil/Boost use `std::string`/`std::to_chars`/`std::from_chars`. Boost beats FTL on `entity_sim` (34.92 vs 35.76 ns/op = 1.02×) and `command_parse` (40.75 vs 54.82 = 1.35×); STL (50.03) and Abseil (46.71) also beat FTL on `command_parse`; Rust is near parity (53.91 vs 54.82 = 1.02× faster than FTL after the buffer-reuse harness fix). FTL wins `vector_churn` (1.05–1.15×) and `map_churn` (1.12–2.28×) against all four; no universal winner.
 
 ### 11.2 Allocator pairs (`Tests/Bench/BenchAlloc.cpp`, ns/op lower is better)
 
 | Workload | FTL `mt` | libc malloc/free | mimalloc | Notes |
 |---|---:|---:|---:|---|
-| `batch_churn` (1024 mixed blocks × 768) | 5.92 | 12.58 | **4.53** | FTL 2.12× faster than malloc; mimalloc 1.31× faster than FTL |
-| `single_churn` (1M alloc+free pairs) | 6.21 | **5.50** | 6.43 | malloc wins; FTL 0.89× vs malloc, 1.04× vs mimalloc |
+| `batch_churn` (1024 mixed blocks × 768) | 5.99 | 12.78 | **4.54** | FTL 2.13× faster than malloc; mimalloc 1.32× faster than FTL |
+| `single_churn` (1M alloc+free pairs) | 6.30 | **5.79** | 5.81 | malloc 1.09× / mimalloc 1.08× faster than FTL; FTL 0.92× vs both |
 
 Checksums identical across allocator variants (`0x0488beb90ab0fd26`, `0x956328f8bd23e470`). Batch churn includes multiple live blocks per round; single churn tests immediate alloc/free.
 
 ### 11.3 Network loopback HTTP keep-alive (`Tests/Bench/BenchAsio.cpp`, requests/sec higher is better)
 
-Same-process POSIX blocking client, fixed 48-byte GET and 74-byte keep-alive response, 1500 ms after 200 ms warmup, 0 errors, identical response checksum `0x0629c6f72cf9ed7b`, unpinned on one noisy host. FTL server is core `ftl::net::HighloadServer` with its keep-alive HTTP handler; Boost.Asio is an async TCP server with 512-byte read buffer.
+Same-process POSIX blocking client, fixed 51-byte GET and 64-byte keep-alive response, 1500 ms after 200 ms warmup, 0 errors, identical response checksum `0xd6ce69e12164b29d` hashed over actually received bytes; median of 3 repeats per configuration, unpinned on one noisy host. FTL server is core `ftl::net::HighloadServer` with its keep-alive HTTP handler; Boost.Asio is an async TCP server with 512-byte read buffer, `tcp::no_delay(true)`, 5 s send/recv timeouts and `alignas(64)` stats. `Tools/run_external_compare.sh` runs both 4 clients/2 workers and 8 clients/4 workers configurations 3 times each itself and verifies exit codes/`errors=0`.
 
 | Server | 4 clients / 2 workers | 8 clients / 4 workers |
 |---|---:|---:|
-| FTL `HighloadServer` (best reactor backend) | 214,282 | 318,253 |
-| Boost.Asio async server (epoll) | **273,377** | **401,449** |
-| Asio / FTL | 1.28× | 1.26× |
+| FTL `HighloadServer` (best reactor backend) | 182,856 | 323,833 |
+| Boost.Asio async server (epoll) | **286,082** | **404,314** |
+| Asio / FTL | 1.57× | 1.25× |
 
-Boost.Asio is ~26–28% faster on this small-request loopback workload; FTL remains close while staying zero-STL/self-contained. Measurements are one noisy host and not a hardware limit.
+Boost.Asio is 1.57× faster at 4 clients/2 workers and 1.25× faster at 8 clients/4 workers on this small-request loopback workload; FTL remains close at higher concurrency while staying zero-STL/self-contained. Measurements are one noisy host and not a hardware limit.
 
 ### 11.4 Reproduction (external deps are optional; not required by CI)
 
@@ -462,4 +461,4 @@ MIMALLOC_ROOT=/path/mimalloc FTL_COMPARE_TRIALS=7 FTL_COMPARE_CPU=2 \
 sh Tools/run_external_compare.sh
 ```
 
-`Tools/run_external_compare.sh` builds/runs all available variants, verifies checksums, and skips missing optional libraries; outputs land in `FTL_COMPARE_OUT` (default `/tmp/ftl-compare`). Existing CI remains dependency-free.
+`Tools/run_external_compare.sh` uses `CXX` for all C++ variants, runs all available StressCompare/Alloc variants (7 trials pinned to `FTL_COMPARE_CPU` when `taskset` exists), runs BenchAsio for 4c/2w and 8c/4w with 3 repeats each, checks exit codes, `errors=0`, all expected workloads and checksums, and skips missing optional libraries; outputs land in `FTL_COMPARE_OUT` (default `/tmp/ftl-compare`). Existing CI remains dependency-free.

@@ -42,7 +42,7 @@
     <div class="wrap">
       <nav class="crumbs" aria-label="Breadcrumb"><a href="index.html" data-i18n="crumbs.ftl">FTL</a><span>/</span><span data-i18n="nav.benchmarks">Benchmarks</span></nav>
       <h1 class="page-title" data-i18n="bench.title">Measured benchmarks</h1>
-      <p class="page-lead" data-i18n="bench.lead">Current-run measurements and earlier ranges for memory, containers, parallel scheduling, highload reactor server (1 to 10K connections), the native ftl::nt layer, crypto and the frame codec. Numbers come from one noisy host and are reported as ranges or single best-of-N outcomes, never as guarantees. Where the current run differs from the previous range, both are shown.</p>
+      <p class="page-lead" data-i18n="bench.lead">Current-run measurements and earlier ranges for memory, containers, parallel scheduling, highload reactor server (1 to 10K connections), the native ftl::nt layer, crypto and the frame codec — plus external STL alternatives (Abseil, Boost, Rust 1.100.1, mimalloc, Boost.Asio). Numbers come from one noisy host and are reported as ranges, medians or single best-of-N outcomes, never as guarantees. External container/allocator rows are medians of 7 trials; Asio loopback is the median of 3 repeats per configuration (the script runs both 4c/2w and 8c/4w). Where the current run differs from the previous range, both are shown.</p>
       <div class="page-meta">
         <span class="meta-item">AMD Ryzen 9 7845HX · 12C/24T</span>
         <span class="meta-item">Linux x86-64 · GCC 16.2 / Clang 23</span>
@@ -61,7 +61,7 @@
         <span class="notice-tag" data-i18n="bench.notice.tag">Read first</span>
         <div>
           <p data-i18n="bench.notice.p1">Host: AMD Ryzen 9 7845HX (12C/24T), Linux x86-64, GCC 16.2 / Clang 23. Release builds use -O3 -DNDEBUG; framework benchmarks pin 12 CPUs. Best-of-N on a noisy machine, so drift between runs is expected.</p>
-          <p data-i18n="bench.notice.p2">Current framework run: SSO 15-char strings, vector push_back and shared_ptr are faster than the reference, while 255 B heap-string construct/destroy and unordered_map remain slower; core size-mode and TortureCompare rows are in README.md. Crypto throughput is inside or above earlier ranges and highload numbers reflect the latest recorded ReactorBench run (they vary run-to-run on the noisy host). Re-run on your hardware before relying on any figure.</p>
+          <p data-i18n="bench.notice.p2">Fresh 2026-12-30 external run (same host, GCC 16.2.1 -O3 -DNDEBUG, 7 trials, CPU 2 pinned; Asio loopback unpinned, median of 3 repeats): FTL core wins vector_churn and map_churn against STL/Abseil/Boost/Rust; STL/Abseil/Rust are slower on entity_sim, but Boost is slightly faster there (34.92 vs 35.76 ns/op) and 1.35× faster on command_parse (40.75 vs 54.82). Rust is near parity on command_parse (53.91 vs 54.82); STL/Abseil also beat FTL there. mimalloc wins batch allocation (4.54 vs FTL 5.99 ns/op), malloc and mimalloc edge out FTL on single alloc/free (5.79/5.81 vs 6.30), and Boost.Asio leads loopback keep-alive (286k vs 183k RPS at 4 clients/2 workers, 404k vs 324k at 8 clients/4 workers; script runs both configurations 3 times each). All checksums match; see STRESS_REPORT.md section 11 and README.md.</p>
         </div>
       </div>
       <div id="bench-tables" class="stack"></div>

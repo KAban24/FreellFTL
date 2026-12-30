@@ -6,6 +6,7 @@
 // Run:   ./stress_compare_rs [trials]
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::Instant;
 
 const LABEL: &str = "rust_release";
@@ -157,6 +158,8 @@ fn run_command_pipeline() -> u64 {
     let mut rng = Rng::new(0xA5A5_C3C3_5A5A_1234);
     let mut state: HashMap<String, i32> = HashMap::with_capacity(256);
     let mut checksum = 0xCBF2_9CE4_8422_2325u64;
+    let mut line = String::with_capacity(32);
+    let mut token_ranges = [(0usize, 0usize); 4];
 
     for _ in 0..COMMANDS {
         let r = rng.next();
@@ -164,7 +167,7 @@ fn run_command_pipeline() -> u64 {
         let key_id = ((r >> 8) & 255) as u32;
         let value = ((r >> 16) % 10_000) as i32 + 1;
 
-        let mut line = String::new();
+        line.clear();
         line.push_str(match op {
             0 => "SET ",
             1 => "ADD ",
@@ -172,22 +175,49 @@ fn run_command_pipeline() -> u64 {
             _ => "GET ",
         });
         line.push('k');
-        line.push_str(&key_id.to_string());
+        let _ = write!(line, "{}", key_id);
         if op <= 1 {
             line.push(' ');
-            line.push_str(&value.to_string());
+            let _ = write!(line, "{}", value);
         }
-        let tokens: Vec<&str> = line.split(' ').collect();
-        let command = tokens[0];
-        let key = tokens[1];
+
+        let bytes = line.as_bytes();
+        let mut token_count = 0usize;
+        let mut token_start = 0usize;
+        for p in 0..=bytes.len() {
+            let end = p == bytes.len();
+            let c = if end { b' ' } else { bytes[p] };
+            if end || c == b' ' {
+                if p > token_start && token_count < token_ranges.len() {
+                    token_ranges[token_count] = (token_start, p);
+                    token_count += 1;
+                }
+                token_start = p + 1;
+            }
+        }
+
+        let command =
+            &line[token_ranges[0].0..token_ranges[0].1];
+        let key = &line[token_ranges[1].0..token_ranges[1].1];
         if command == "SET" {
-            if let Ok(parsed) = tokens[2].parse::<i32>() {
-                state.insert(key.to_string(), parsed);
+            let value_token =
+                &line[token_ranges[2].0..token_ranges[2].1];
+            if let Ok(parsed) = value_token.parse::<i32>() {
+                if let Some(slot) = state.get_mut(key) {
+                    *slot = parsed;
+                } else {
+                    state.insert(key.to_string(), parsed);
+                }
             }
         } else if command == "ADD" {
-            if let Ok(parsed) = tokens[2].parse::<i32>() {
-                let slot = state.entry(key.to_string()).or_insert(0);
-                *slot = (*slot).wrapping_add(parsed);
+            let value_token =
+                &line[token_ranges[2].0..token_ranges[2].1];
+            if let Ok(parsed) = value_token.parse::<i32>() {
+                if let Some(slot) = state.get_mut(key) {
+                    *slot = (*slot).wrapping_add(parsed);
+                } else {
+                    state.insert(key.to_string(), parsed);
+                }
             }
         } else if command == "DEL" {
             state.remove(key);
@@ -198,8 +228,10 @@ fn run_command_pipeline() -> u64 {
     }
 
     for k in 0..256u32 {
-        let key = format!("k{}", k);
-        let result = state.get(&key).copied().unwrap_or(0) as u32;
+        line.clear();
+        line.push('k');
+        let _ = write!(line, "{}", k);
+        let result = state.get(line.as_str()).copied().unwrap_or(0) as u32;
         checksum = mix(checksum, result as u64);
     }
     mix(checksum, state.len() as u64)
