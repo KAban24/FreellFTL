@@ -908,7 +908,7 @@ void TestWriteTimeout() {
     const int smallBuffer = 1024;
     CHECK(::setsockopt(stream.Native(), SOL_SOCKET, SO_RCVBUF,
                        reinterpret_cast<const char*>(&smallBuffer),
-                       static_cast<socklen_t>(sizeof(smallBuffer))) == 0);
+                       static_cast<SocketLength>(sizeof(smallBuffer))) == 0);
     CHECK(stream.SendAll("go", 2, 2000).Ok());
     const bool closed = WaitUntil(
         [&] {

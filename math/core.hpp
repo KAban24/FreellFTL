@@ -198,7 +198,7 @@ inline void ResetStats() noexcept {
 
 namespace core {
 
-#if defined(__GNUC__) || defined(__clang__)
+#if FTL_HAS_BUILTIN_BIT_CAST
 inline constexpr Uint32 FloatBits(float value) noexcept {
     return __builtin_bit_cast(Uint32, value);
 }

@@ -18,7 +18,14 @@ add_compile_options(
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-fno-rtti>
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/EHs-c->
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/GR->
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/Zc:preprocessor>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/Zc:__cplusplus>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
+    $<$<AND:$<COMPILE_LANGUAGE:C>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
 )
+if(MSVC AND CMAKE_VERSION VERSION_LESS 3.18)
+    add_compile_options($<$<COMPILE_LANG_AND_ID:C,MSVC>:/std:c11>)
+endif()
 
 set(SF_SAFETY_LEVEL "AUTO" CACHE STRING "SF safety level: AUTO (Debug=HARD, Release=MEDIUM), LIGHT, MEDIUM or HARD")
 set_property(CACHE SF_SAFETY_LEVEL PROPERTY STRINGS AUTO LIGHT MEDIUM HARD)
@@ -116,7 +123,7 @@ add_library(ftl_core STATIC
 target_include_directories(ftl_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ftl_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
-    target_link_libraries(ftl_core PUBLIC synchronization bcrypt ws2_32)
+    target_link_libraries(ftl_core PUBLIC synchronization bcrypt ws2_32 advapi32)
 endif()
 ftl_apply_strict_options(ftl_core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -410,7 +417,9 @@ if(FTL_BUILD_EXAMPLES)
     endif()
 endif()
 
-if(FTL_BUILD_BENCHMARKS)
+if(FTL_BUILD_BENCHMARKS AND MSVC)
+    message(STATUS "FTL benchmarks are GCC/Clang-only and skipped on MSVC")
+elseif(FTL_BUILD_BENCHMARKS)
     foreach(bench framework_bench parallel_bench math_bench algorithms_bench)
         if(bench STREQUAL "framework_bench")
             set(bench_src Tests/FrameworkBench.cpp)

@@ -60,7 +60,7 @@ private:
 
     static_assert(sizeof(HeapFields) == 16,
                   "String heap fields must fit in 16 bytes");
-    static_assert(__builtin_offsetof(HeapFields, Tag) == 15,
+    static_assert(FTL_OFFSETOF(HeapFields, Tag) == 15,
                   "String heap tag must live at byte 15");
     static_assert(sizeof(HeapHeader) == 8,
                   "String heap header must be 8 bytes");

@@ -6,12 +6,23 @@
 #include "../types.hpp"
 #include "config.hpp"
 
+#if defined(_MSC_VER)
+#  include <intrin.h>
+#  if defined(_M_X64) || defined(_M_IX86)
+#    include <immintrin.h>
+#  elif defined(_M_ARM64)
+#    include <arm64intr.h>
+#  endif
+#endif
+
 namespace ftl::osdev {
 
 inline void cpuRelax() noexcept {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #if defined(__GNUC__) || defined(__clang__)
     __asm__ __volatile__("pause" ::: "memory");
+#elif defined(_MSC_VER)
+    _mm_pause();
 #endif
 #elif defined(__aarch64__)
 #if defined(__GNUC__) || defined(__clang__)
@@ -22,12 +33,188 @@ inline void cpuRelax() noexcept {
 
 // Memory ordering enum matching C++20 without <atomic>.
 enum class memOrder : int {
+#if defined(__GNUC__) || defined(__clang__)
     relaxed = __ATOMIC_RELAXED,
     acquire = __ATOMIC_ACQUIRE,
     release = __ATOMIC_RELEASE,
     acqRel = __ATOMIC_ACQ_REL,
     seqCst = __ATOMIC_SEQ_CST
+#else
+    relaxed = 0,
+    acquire = 2,
+    release = 3,
+    acqRel = 4,
+    seqCst = 5
+#endif
 };
+
+namespace syncDetail {
+
+#if defined(_MSC_VER)
+
+template <Size Width>
+struct atomicBits;
+template <>
+struct atomicBits<1> {
+    using Type = unsigned char;
+};
+template <>
+struct atomicBits<2> {
+    using Type = unsigned short;
+};
+template <>
+struct atomicBits<4> {
+    using Type = unsigned int;
+};
+template <>
+struct atomicBits<8> {
+    using Type = unsigned long long;
+};
+
+template <typename T>
+using atomicBitsT = typename atomicBits<sizeof(T)>::Type;
+
+template <typename T>
+inline atomicBitsT<T> toAtomicBits(const T& value) noexcept {
+    static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+                      sizeof(T) == 8,
+                  "atomic<T> supports 1, 2, 4 and 8 byte types");
+    atomicBitsT<T> bits{};
+    const unsigned char* source =
+        reinterpret_cast<const unsigned char*>(&value);
+    unsigned char* destination = reinterpret_cast<unsigned char*>(&bits);
+    for (Size index = 0; index < sizeof(T); ++index) {
+        destination[index] = source[index];
+    }
+    return bits;
+}
+
+template <typename T>
+inline T fromAtomicBits(atomicBitsT<T> bits) noexcept {
+    T value{};
+    const unsigned char* source =
+        reinterpret_cast<const unsigned char*>(&bits);
+    unsigned char* destination = reinterpret_cast<unsigned char*>(&value);
+    for (Size index = 0; index < sizeof(T); ++index) {
+        destination[index] = source[index];
+    }
+    return value;
+}
+
+template <typename T>
+inline atomicBitsT<T> msvcLoadBits(const T* address,
+                                   memOrder order) noexcept {
+    using Bits = atomicBitsT<T>;
+    const Bits bits = *reinterpret_cast<const volatile Bits*>(address);
+#if defined(_M_X64) || defined(_M_IX86)
+    if (order != memOrder::relaxed) {
+        _ReadWriteBarrier();
+    }
+#elif defined(_M_ARM64)
+    if (order == memOrder::seqCst) {
+        __dmb(_ARM64_BARRIER_SY);
+    } else if (order != memOrder::relaxed) {
+        __dmb(_ARM64_BARRIER_ISHLD);
+    }
+#else
+#  error "FTL osdev: unsupported MSVC architecture for atomic load"
+#endif
+    return bits;
+}
+
+template <typename T>
+inline T msvcExchangeBits(T* address, const T& desired) noexcept {
+    using Bits = atomicBitsT<T>;
+    const Bits desiredBits = toAtomicBits(desired);
+    Bits previous{};
+    if constexpr (sizeof(T) == 1) {
+        previous = static_cast<Bits>(::_InterlockedExchange8(
+            reinterpret_cast<volatile char*>(address),
+            static_cast<char>(desiredBits)));
+    } else if constexpr (sizeof(T) == 2) {
+        previous = static_cast<Bits>(::_InterlockedExchange16(
+            reinterpret_cast<volatile short*>(address),
+            static_cast<short>(desiredBits)));
+    } else if constexpr (sizeof(T) == 4) {
+        previous = static_cast<Bits>(::_InterlockedExchange(
+            reinterpret_cast<volatile long*>(address),
+            static_cast<long>(desiredBits)));
+    } else {
+        previous = static_cast<Bits>(::_InterlockedExchange64(
+            reinterpret_cast<volatile __int64*>(address),
+            static_cast<__int64>(desiredBits)));
+    }
+    return fromAtomicBits<T>(previous);
+}
+
+template <typename T>
+inline void msvcStoreBits(T* address, const T& value,
+                          memOrder order) noexcept {
+    using Bits = atomicBitsT<T>;
+    const Bits bits = toAtomicBits(value);
+#if defined(_M_X64) || defined(_M_IX86)
+    if (order == memOrder::seqCst) {
+        (void)msvcExchangeBits(address, value);
+        return;
+    }
+    if (order != memOrder::relaxed) {
+        _ReadWriteBarrier();
+    }
+    *reinterpret_cast<volatile Bits*>(address) = bits;
+#elif defined(_M_ARM64)
+    if (order == memOrder::relaxed) {
+        *reinterpret_cast<volatile Bits*>(address) = bits;
+        return;
+    }
+    if (order == memOrder::seqCst) {
+        (void)msvcExchangeBits(address, value);
+        return;
+    }
+    __dmb(_ARM64_BARRIER_ISHST);
+    *reinterpret_cast<volatile Bits*>(address) = bits;
+#else
+#  error "FTL osdev: unsupported MSVC architecture for atomic store"
+#endif
+}
+
+template <typename T>
+inline bool msvcCompareExchangeBits(T* address, T& expected,
+                                    const T& desired) noexcept {
+    using Bits = atomicBitsT<T>;
+    const Bits expectedBits = toAtomicBits(expected);
+    const Bits desiredBits = toAtomicBits(desired);
+    Bits previous{};
+    if constexpr (sizeof(T) == 1) {
+        previous = static_cast<Bits>(::_InterlockedCompareExchange8(
+            reinterpret_cast<volatile char*>(address),
+            static_cast<char>(desiredBits),
+            static_cast<char>(expectedBits)));
+    } else if constexpr (sizeof(T) == 2) {
+        previous = static_cast<Bits>(::_InterlockedCompareExchange16(
+            reinterpret_cast<volatile short*>(address),
+            static_cast<short>(desiredBits),
+            static_cast<short>(expectedBits)));
+    } else if constexpr (sizeof(T) == 4) {
+        previous = static_cast<Bits>(::_InterlockedCompareExchange(
+            reinterpret_cast<volatile long*>(address),
+            static_cast<long>(desiredBits),
+            static_cast<long>(expectedBits)));
+    } else {
+        previous = static_cast<Bits>(::_InterlockedCompareExchange64(
+            reinterpret_cast<volatile __int64*>(address),
+            static_cast<__int64>(desiredBits),
+            static_cast<__int64>(expectedBits)));
+    }
+    if (previous == expectedBits) {
+        return true;
+    }
+    expected = fromAtomicBits<T>(previous);
+    return false;
+}
+
+#endif // _MSC_VER
+
+} // namespace syncDetail
 
 // Minimal freestanding atomic<T> wrapper built directly on compiler builtins.
 template <typename T>
@@ -39,51 +226,207 @@ public:
     atomic& operator=(const atomic&) = delete;
 
     T load(memOrder order = memOrder::seqCst) const noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_load_n(&value_, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        return syncDetail::fromAtomicBits<T>(
+            syncDetail::msvcLoadBits(&value_, order));
+#else
+        (void)order;
+        return *static_cast<const volatile T*>(&value_);
+#endif
     }
 
     void store(T val, memOrder order = memOrder::seqCst) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         __atomic_store_n(&value_, val, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        syncDetail::msvcStoreBits(&value_, val, order);
+#else
+        (void)order;
+        *static_cast<volatile T*>(&value_) = val;
+#endif
     }
 
     T exchange(T val, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_exchange_n(&value_, val, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        return syncDetail::msvcExchangeBits(&value_, val);
+#else
+        (void)order;
+        const volatile T* pointer = &value_;
+        const T previous = *pointer;
+        value_ = val;
+        return previous;
+#endif
     }
 
     bool compareExchangeWeak(T& expected, T desired,
                              memOrder success = memOrder::acqRel,
                              memOrder failure = memOrder::acquire) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_compare_exchange_n(
             &value_, &expected, desired, true, static_cast<int>(success),
             static_cast<int>(failure));
+#elif defined(_MSC_VER)
+        (void)success;
+        (void)failure;
+        return syncDetail::msvcCompareExchangeBits(&value_, expected,
+                                                   desired);
+#else
+        (void)success;
+        (void)failure;
+        if (value_ != expected) {
+            expected = value_;
+            return false;
+        }
+        value_ = desired;
+        return true;
+#endif
     }
 
     bool compareExchangeStrong(T& expected, T desired,
                                memOrder success = memOrder::acqRel,
                                memOrder failure = memOrder::acquire) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_compare_exchange_n(
             &value_, &expected, desired, false, static_cast<int>(success),
             static_cast<int>(failure));
+#elif defined(_MSC_VER)
+        (void)success;
+        (void)failure;
+        return syncDetail::msvcCompareExchangeBits(&value_, expected,
+                                                   desired);
+#else
+        return compareExchangeWeak(expected, desired, success, failure);
+#endif
     }
 
     T fetchAdd(T delta, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_fetch_add(&value_, delta, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        using Bits = syncDetail::atomicBitsT<T>;
+        T expected = load(memOrder::relaxed);
+        for (;;) {
+            const T previous = expected;
+            const Bits nextBits = static_cast<Bits>(
+                syncDetail::toAtomicBits(previous) +
+                syncDetail::toAtomicBits(delta));
+            const T next = syncDetail::fromAtomicBits<T>(nextBits);
+            if (syncDetail::msvcCompareExchangeBits(&value_, expected, next)) {
+                return previous;
+            }
+        }
+#else
+        (void)order;
+        const T previous = value_;
+        value_ = static_cast<T>(previous + delta);
+        return previous;
+#endif
     }
 
     T fetchSub(T delta, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_fetch_sub(&value_, delta, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        using Bits = syncDetail::atomicBitsT<T>;
+        T expected = load(memOrder::relaxed);
+        for (;;) {
+            const T previous = expected;
+            const Bits nextBits = static_cast<Bits>(
+                syncDetail::toAtomicBits(previous) -
+                syncDetail::toAtomicBits(delta));
+            const T next = syncDetail::fromAtomicBits<T>(nextBits);
+            if (syncDetail::msvcCompareExchangeBits(&value_, expected, next)) {
+                return previous;
+            }
+        }
+#else
+        (void)order;
+        const T previous = value_;
+        value_ = static_cast<T>(previous - delta);
+        return previous;
+#endif
     }
 
     T fetchOr(T mask, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_fetch_or(&value_, mask, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        using Bits = syncDetail::atomicBitsT<T>;
+        T expected = load(memOrder::relaxed);
+        for (;;) {
+            const T previous = expected;
+            const Bits nextBits = static_cast<Bits>(
+                syncDetail::toAtomicBits(previous) |
+                syncDetail::toAtomicBits(mask));
+            const T next = syncDetail::fromAtomicBits<T>(nextBits);
+            if (syncDetail::msvcCompareExchangeBits(&value_, expected, next)) {
+                return previous;
+            }
+        }
+#else
+        (void)order;
+        const T previous = value_;
+        value_ = static_cast<T>(previous | mask);
+        return previous;
+#endif
     }
 
     T fetchAnd(T mask, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_fetch_and(&value_, mask, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        using Bits = syncDetail::atomicBitsT<T>;
+        T expected = load(memOrder::relaxed);
+        for (;;) {
+            const T previous = expected;
+            const Bits nextBits = static_cast<Bits>(
+                syncDetail::toAtomicBits(previous) &
+                syncDetail::toAtomicBits(mask));
+            const T next = syncDetail::fromAtomicBits<T>(nextBits);
+            if (syncDetail::msvcCompareExchangeBits(&value_, expected, next)) {
+                return previous;
+            }
+        }
+#else
+        (void)order;
+        const T previous = value_;
+        value_ = static_cast<T>(previous & mask);
+        return previous;
+#endif
     }
 
     T fetchXor(T mask, memOrder order = memOrder::acqRel) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
         return __atomic_fetch_xor(&value_, mask, static_cast<int>(order));
+#elif defined(_MSC_VER)
+        (void)order;
+        using Bits = syncDetail::atomicBitsT<T>;
+        T expected = load(memOrder::relaxed);
+        for (;;) {
+            const T previous = expected;
+            const Bits nextBits = static_cast<Bits>(
+                syncDetail::toAtomicBits(previous) ^
+                syncDetail::toAtomicBits(mask));
+            const T next = syncDetail::fromAtomicBits<T>(nextBits);
+            if (syncDetail::msvcCompareExchangeBits(&value_, expected, next)) {
+                return previous;
+            }
+        }
+#else
+        (void)order;
+        const T previous = value_;
+        value_ = static_cast<T>(previous ^ mask);
+        return previous;
+#endif
     }
 
 private:
@@ -100,6 +443,9 @@ public:
     bool tryLock() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         return !__atomic_test_and_set(&locked_, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+        bool expected = false;
+        return syncDetail::msvcCompareExchangeBits(&locked_, expected, true);
 #else
         if (locked_) {
             return false;
@@ -120,6 +466,8 @@ public:
     void unlock() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         __atomic_clear(&locked_, __ATOMIC_RELEASE);
+#elif defined(_MSC_VER)
+        (void)syncDetail::msvcExchangeBits(&locked_, false);
 #else
         locked_ = false;
 #endif
@@ -128,6 +476,8 @@ public:
     bool isLocked() const noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         return __atomic_load_n(&locked_, __ATOMIC_RELAXED);
+#elif defined(_MSC_VER)
+        return *reinterpret_cast<const volatile bool*>(&locked_);
 #else
         return locked_;
 #endif

@@ -439,14 +439,15 @@ inline u32 gAuditScopeCount = 0;
 inline u32 gAuditBaseFlag = 0;
 
 inline void LockField(u32& lock) noexcept {
-    while (__atomic_exchange_n(&lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        while (__atomic_load_n(&lock, __ATOMIC_RELAXED) != 0u) {
+    while (::ftl::sf::containment::detail::atomicExchangeAcquire(lock, 1u) !=
+           0u) {
+        while (::ftl::sf::containment::detail::atomicLoadRelaxed(lock) != 0u) {
         }
     }
 }
 
 inline void UnlockField(u32& lock) noexcept {
-    __atomic_store_n(&lock, 0u, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(lock, 0u);
 }
 
 inline u32& AutoSuppressDepth() noexcept {
@@ -513,7 +514,7 @@ inline void AppendEvent(BugClass kind, uptr address, usize size, isize offset,
     if (kind == BugClass::None || kind >= BugClass::Count) {
         return;
     }
-    if (__atomic_load_n(&gEnabledFlag, __ATOMIC_RELAXED) == 0u) {
+    if (::ftl::sf::containment::detail::atomicLoadRelaxed(gEnabledFlag) == 0u) {
         return;
     }
     const uptr threadTag = CurrentThreadTag();
@@ -708,16 +709,18 @@ inline usize FindShadowEntryLocked(ShadowEntry* bucket, uptr address) noexcept {
 } // namespace detail
 
 inline bool Enabled() noexcept {
-    return __atomic_load_n(&detail::gEnabledFlag, __ATOMIC_RELAXED) != 0u;
+    return ::ftl::sf::containment::detail::atomicLoadRelaxed(
+               detail::gEnabledFlag) != 0u;
 }
 
 inline void SetEnabled(bool enabled) noexcept {
-    __atomic_store_n(&detail::gEnabledFlag, enabled ? 1u : 0u,
-                     __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(
+        detail::gEnabledFlag, enabled ? 1u : 0u);
 }
 
 inline bool AuditMode() noexcept {
-    return __atomic_load_n(&detail::gAuditFlag, __ATOMIC_RELAXED) != 0u;
+    return ::ftl::sf::containment::detail::atomicLoadRelaxed(
+               detail::gAuditFlag) != 0u;
 }
 
 inline void SetAuditMode(bool enabled) noexcept {
@@ -726,7 +729,8 @@ inline void SetAuditMode(bool enabled) noexcept {
     const u32 effective =
         (detail::gAuditBaseFlag != 0u || detail::gAuditScopeCount != 0u)
             ? 1u : 0u;
-    __atomic_store_n(&detail::gAuditFlag, effective, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(detail::gAuditFlag,
+                                                       effective);
     detail::UnlockField(detail::gAuditLock);
 }
 
@@ -737,7 +741,7 @@ namespace detail {
 inline void EnterAuditScope() noexcept {
     LockField(gAuditLock);
     ++gAuditScopeCount;
-    __atomic_store_n(&gAuditFlag, 1u, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(gAuditFlag, 1u);
     UnlockField(gAuditLock);
 }
 inline void LeaveAuditScope() noexcept {
@@ -747,7 +751,7 @@ inline void LeaveAuditScope() noexcept {
     }
     const u32 effective =
         (gAuditBaseFlag != 0u || gAuditScopeCount != 0u) ? 1u : 0u;
-    __atomic_store_n(&gAuditFlag, effective, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(gAuditFlag, effective);
     UnlockField(gAuditLock);
 }
 } // namespace detail
@@ -788,11 +792,12 @@ inline void Reset() noexcept {
     detail::UnlockField(detail::gShadow.Lock);
     detail::UnlockField(detail::gEvents.Lock);
     detail::AutoSuppressDepth() = 0;
-    __atomic_store_n(&detail::gEnabledFlag, 1u, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(
+        detail::gEnabledFlag, 1u);
     detail::LockField(detail::gAuditLock);
     detail::gAuditBaseFlag = 0u;
     detail::gAuditScopeCount = 0u;
-    __atomic_store_n(&detail::gAuditFlag, 0u, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(detail::gAuditFlag, 0u);
     detail::UnlockField(detail::gAuditLock);
 }
 

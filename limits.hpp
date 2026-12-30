@@ -6,6 +6,10 @@
 #include "traits.hpp"
 #include "types.hpp"
 
+#if defined(_MSC_VER) && !FTL_HAS_BUILTIN_BIT_CAST
+#  error "FTL numeric limits require __builtin_bit_cast (MSVC 19.28+)"
+#endif
+
 namespace ftl {
 
 template <typename T, bool = IsIntegralV<T>>
@@ -76,6 +80,27 @@ struct NumericLimitsFloating<float, true> {
     static constexpr bool is_specialized = true;
     static constexpr bool is_integer = false;
     static constexpr bool is_signed = true;
+#if defined(_MSC_VER)
+    static constexpr int digits = 24;
+    static constexpr float Min() noexcept {
+        return 1.17549435082228750796873653722224568e-38f;
+    }
+    static constexpr float Max() noexcept {
+        return 3.40282346638528859811704183484516925e+38f;
+    }
+    static constexpr float Lowest() noexcept {
+        return -3.40282346638528859811704183484516925e+38f;
+    }
+    static constexpr float Epsilon() noexcept {
+        return 1.1920928955078125e-7f;
+    }
+    static constexpr float Infinity() noexcept {
+        return __builtin_bit_cast(float, 0x7f800000u);
+    }
+    static constexpr float QuietNaN() noexcept {
+        return __builtin_bit_cast(float, 0x7fc00000u);
+    }
+#else
     static constexpr int digits = __FLT_MANT_DIG__;
     static constexpr float Min() noexcept { return __FLT_MIN__; }
     static constexpr float Max() noexcept { return __FLT_MAX__; }
@@ -83,6 +108,7 @@ struct NumericLimitsFloating<float, true> {
     static constexpr float Epsilon() noexcept { return __FLT_EPSILON__; }
     static constexpr float Infinity() noexcept { return __builtin_huge_valf(); }
     static constexpr float QuietNaN() noexcept { return __builtin_nanf(""); }
+#endif
 };
 
 template <>
@@ -90,6 +116,27 @@ struct NumericLimitsFloating<double, true> {
     static constexpr bool is_specialized = true;
     static constexpr bool is_integer = false;
     static constexpr bool is_signed = true;
+#if defined(_MSC_VER)
+    static constexpr int digits = 53;
+    static constexpr double Min() noexcept {
+        return 2.22507385850720138309023271733240406e-308;
+    }
+    static constexpr double Max() noexcept {
+        return 1.79769313486231570814527423731704357e+308;
+    }
+    static constexpr double Lowest() noexcept {
+        return -1.79769313486231570814527423731704357e+308;
+    }
+    static constexpr double Epsilon() noexcept {
+        return 2.22044604925031308084726333618164062e-16;
+    }
+    static constexpr double Infinity() noexcept {
+        return __builtin_bit_cast(double, 0x7ff0000000000000ull);
+    }
+    static constexpr double QuietNaN() noexcept {
+        return __builtin_bit_cast(double, 0x7ff8000000000000ull);
+    }
+#else
     static constexpr int digits = __DBL_MANT_DIG__;
     static constexpr double Min() noexcept { return __DBL_MIN__; }
     static constexpr double Max() noexcept { return __DBL_MAX__; }
@@ -97,6 +144,7 @@ struct NumericLimitsFloating<double, true> {
     static constexpr double Epsilon() noexcept { return __DBL_EPSILON__; }
     static constexpr double Infinity() noexcept { return __builtin_huge_val(); }
     static constexpr double QuietNaN() noexcept { return __builtin_nan(""); }
+#endif
 };
 
 template <>
@@ -104,6 +152,34 @@ struct NumericLimitsFloating<long double, true> {
     static constexpr bool is_specialized = true;
     static constexpr bool is_integer = false;
     static constexpr bool is_signed = true;
+#if defined(_MSC_VER)
+    // MSVC long double has the same binary64 representation as double.
+    static constexpr int digits = 53;
+    static constexpr long double Min() noexcept {
+        return static_cast<long double>(
+            2.22507385850720138309023271733240406e-308);
+    }
+    static constexpr long double Max() noexcept {
+        return static_cast<long double>(
+            1.79769313486231570814527423731704357e+308);
+    }
+    static constexpr long double Lowest() noexcept {
+        return -static_cast<long double>(
+            1.79769313486231570814527423731704357e+308);
+    }
+    static constexpr long double Epsilon() noexcept {
+        return static_cast<long double>(
+            2.22044604925031308084726333618164062e-16);
+    }
+    static constexpr long double Infinity() noexcept {
+        return static_cast<long double>(
+            __builtin_bit_cast(double, 0x7ff0000000000000ull));
+    }
+    static constexpr long double QuietNaN() noexcept {
+        return static_cast<long double>(
+            __builtin_bit_cast(double, 0x7ff8000000000000ull));
+    }
+#else
     static constexpr int digits = __LDBL_MANT_DIG__;
     static constexpr long double Min() noexcept { return __LDBL_MIN__; }
     static constexpr long double Max() noexcept { return __LDBL_MAX__; }
@@ -115,6 +191,7 @@ struct NumericLimitsFloating<long double, true> {
     static constexpr long double QuietNaN() noexcept {
         return __builtin_nanl("");
     }
+#endif
 };
 
 template <typename T>

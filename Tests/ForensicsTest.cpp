@@ -706,8 +706,14 @@ void ChildPipeSink(const char* message, ftl::sf::usize length,
     const char* cursor = message;
     ftl::sf::usize remaining = length;
     while (remaining > 0) {
-        const ssize_t written = ::write(gChildPipeFd, cursor,
-                                        static_cast<PipeWriteCount>(remaining));
+#if defined(_WIN32)
+        const int written = ::_write(
+            gChildPipeFd, cursor,
+            static_cast<unsigned int>(remaining));
+#else
+        const ssize_t written = ::write(
+            gChildPipeFd, cursor, static_cast<PipeWriteCount>(remaining));
+#endif
         if (written <= 0) {
             break;
         }

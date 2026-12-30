@@ -13,6 +13,13 @@
 #include "config.hpp"
 #include "types.hpp"
 
+#if defined(_MSC_VER)
+#  include <intrin.h>
+#  if defined(_M_ARM64)
+#    include <arm64intr.h>
+#  endif
+#endif
+
 namespace ftl::sf::containment {
 
 enum class Action : u8 {
@@ -130,15 +137,68 @@ struct State {
 // Zero/constant initialized inline storage; no dynamic constructors.
 inline State gState{};
 
+inline u32 atomicLoadRelaxed(const u32& value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&value, __ATOMIC_RELAXED);
+#else
+    return *static_cast<const volatile u32*>(&value);
+#endif
+}
+
+inline u32 atomicLoadAcquire(const u32& value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&value, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+    const u32 loaded = *static_cast<const volatile u32*>(&value);
+#  if defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_ISHLD);
+#  else
+    _ReadWriteBarrier();
+#  endif
+    return loaded;
+#else
+    return *static_cast<const volatile u32*>(&value);
+#endif
+}
+
+inline void atomicStoreRelease(u32& target, u32 value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&target, value, __ATOMIC_RELEASE);
+#elif defined(_MSC_VER)
+#  if defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_ISHST);
+#  else
+    _ReadWriteBarrier();
+#  endif
+    *static_cast<volatile u32*>(&target) = value;
+#else
+    *static_cast<volatile u32*>(&target) = value;
+#endif
+}
+
+inline u32 atomicExchangeAcquire(u32& target, u32 value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_exchange_n(&target, value, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+    return static_cast<u32>(::_InterlockedExchange(
+        reinterpret_cast<volatile long*>(&target), static_cast<long>(value)));
+#else
+    const volatile u32* pointer = &target;
+    const u32 previous = *pointer;
+    target = value;
+    return previous;
+#endif
+}
+
 inline void LockState() noexcept {
-    while (__atomic_exchange_n(&gState.Lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        while (__atomic_load_n(&gState.Lock, __ATOMIC_RELAXED) != 0u) {
+    while (atomicExchangeAcquire(gState.Lock, 1u) != 0u) {
+        while (atomicLoadRelaxed(gState.Lock) != 0u) {
         }
     }
 }
 
 inline void UnlockState() noexcept {
-    __atomic_store_n(&gState.Lock, 0u, __ATOMIC_RELEASE);
+    atomicStoreRelease(gState.Lock, 0u);
 }
 
 inline bool CodeContains(const char* text, const char* fragment) noexcept {

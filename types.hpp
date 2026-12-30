@@ -38,6 +38,15 @@ using size_t = __SIZE_TYPE__;
 using ptrdiff_t = __PTRDIFF_TYPE__;
 #endif
 
+// __builtin_bit_cast availability: GCC/Clang and MSVC 19.28+ (VS 2019 16.8).
+#if defined(__GNUC__) || defined(__clang__)
+#  define FTL_HAS_BUILTIN_BIT_CAST 1
+#elif defined(_MSC_VER) && _MSC_VER >= 1928
+#  define FTL_HAS_BUILTIN_BIT_CAST 1
+#else
+#  define FTL_HAS_BUILTIN_BIT_CAST 0
+#endif
+
 // SIMD level configuration (0 = scalar/no explicit SIMD, 1 = SSE2/128-bit max,
 // 2 = AVX2/256-bit runtime-dispatched library max; AVX-512 only via explicit
 // FTL_SIMD_FUN_512/FTL_SIMD_FUN_ALL_512 function annotations).
@@ -125,13 +134,9 @@ inline constexpr usize kInvalidIndex = static_cast<usize>(~static_cast<usize>(0)
 
 } // namespace ftl
 
-// Member offset without <cstddef>; MSVC lacks __builtin_offsetof.
-#if defined(__GNUC__) || defined(__clang__)
-#  define FTL_OFFSETOF(Type, Member) __builtin_offsetof(Type, Member)
-#else
-#  include <cstddef>
-#  define FTL_OFFSETOF(Type, Member) offsetof(Type, Member)
-#endif
+// Member offset without <cstddef>; supported as an intrinsic by GCC, Clang,
+// and MSVC (UCRT itself defines offsetof via __builtin_offsetof on MSVC).
+#define FTL_OFFSETOF(Type, Member) __builtin_offsetof(Type, Member)
 
 // SF-layer shorthand names. The SF code refers to these unqualified from
 // nested ftl::sf namespaces, and core/crypto.hpp re-exports them qualified

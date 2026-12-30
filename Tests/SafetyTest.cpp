@@ -13,10 +13,12 @@
 #include "config.hpp"
 #include "contract.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #if defined(_WIN32)
 #  include "PlatformTestSupport.hpp"
 #  if defined(__MINGW32__) || defined(__MINGW64__)
@@ -667,26 +669,39 @@ void TestDirectPredicates() {
     (void)bytePointer;
 
     int intResult = 0;
+    constexpr int kIntMax = 2147483647;
     CHECK(ftl::sf::contract::CheckedAdd(2, 3, intResult));
     CHECK(intResult == 5);
-    CHECK(!ftl::sf::contract::CheckedAdd(__INT_MAX__, 1, intResult));
+    CHECK(!ftl::sf::contract::CheckedAdd(kIntMax, 1, intResult));
     CHECK(ftl::sf::contract::CheckedMul(6, 7, intResult));
     CHECK(intResult == 42);
-    CHECK(!ftl::sf::contract::CheckedMul(__INT_MAX__, 2, intResult));
+    CHECK(!ftl::sf::contract::CheckedMul(kIntMax, 2, intResult));
+    unsigned int unsignedResult = 0;
+    CHECK(ftl::sf::contract::CheckedAdd(-1, 2u, unsignedResult) &&
+          unsignedResult == 1u);
+    CHECK(ftl::sf::contract::CheckedAdd(-1, 1u, unsignedResult) &&
+          unsignedResult == 0u);
+    CHECK(!ftl::sf::contract::CheckedAdd(-2, 1u, unsignedResult) &&
+          unsignedResult == static_cast<unsigned int>(-1));
+    CHECK(ftl::sf::contract::CheckedMul(-2, 0u, unsignedResult) &&
+          unsignedResult == 0u);
+    CHECK(!ftl::sf::contract::CheckedMul(-2, 3u, unsignedResult));
     long long longResult = 0;
     CHECK(ftl::sf::contract::CheckedMul(100000LL, 100000LL, longResult));
     CHECK(longResult == 10000000000LL);
-    CHECK(ftl::sf::contract::AddOverflows(__INT_MAX__, 1));
+    CHECK(ftl::sf::contract::CheckedAdd(kIntMax, 1LL, longResult) &&
+          longResult == static_cast<long long>(kIntMax) + 1LL);
+    CHECK(ftl::sf::contract::AddOverflows(kIntMax, 1));
     CHECK(!ftl::sf::contract::AddOverflows(2, 3));
-    CHECK(ftl::sf::contract::MulOverflows(__INT_MAX__, 2));
+    CHECK(ftl::sf::contract::MulOverflows(kIntMax, 2));
     CHECK(!ftl::sf::contract::MulOverflows(6, 7));
 
     CHECK(ftl::sf::contract::IsFinite(1.0f));
     CHECK(ftl::sf::contract::IsFinite(-0.0));
-    CHECK(!ftl::sf::contract::IsFinite(__builtin_nanf("")));
-    CHECK(!ftl::sf::contract::IsFinite(__builtin_inff()));
-    CHECK(!ftl::sf::contract::IsFinite(__builtin_nan("")));
-    CHECK(!ftl::sf::contract::IsFinite(__builtin_inf()));
+    CHECK(!ftl::sf::contract::IsFinite(std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!ftl::sf::contract::IsFinite(std::numeric_limits<float>::infinity()));
+    CHECK(!ftl::sf::contract::IsFinite(std::numeric_limits<double>::quiet_NaN()));
+    CHECK(!ftl::sf::contract::IsFinite(std::numeric_limits<double>::infinity()));
     CHECK(ftl::sf::contract::IsNonZeroDivisor(1));
     CHECK(ftl::sf::contract::IsNonZeroDivisor(-3));
     CHECK(!ftl::sf::contract::IsNonZeroDivisor(0));
@@ -699,12 +714,12 @@ void TestDirectPredicates() {
     CHECK(ftl::sf::contract::IsQuaternionNormalized(0.0f, 0.0f, 0.0f, 1.0f));
     CHECK(!ftl::sf::contract::IsQuaternionNormalized(0.0, 0.0, 0.0, 0.0));
     CHECK(!ftl::sf::contract::IsQuaternionNormalized(1.0, 1.0, 0.0, 0.0));
-    CHECK(!ftl::sf::contract::IsQuaternionNormalized(__builtin_nan(""), 0.0,
-                                                    0.0, 1.0));
+    CHECK(!ftl::sf::contract::IsQuaternionNormalized(
+        std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 1.0));
     CHECK(!ftl::sf::contract::IsQuaternionNormalized(0.0, 0.0, 0.0, 1.0,
                                                     -0.1));
-    CHECK(!ftl::sf::contract::IsQuaternionNormalized(0.0, 0.0, 0.0, 1.0,
-                                                    __builtin_nan("")));
+    CHECK(!ftl::sf::contract::IsQuaternionNormalized(
+        0.0, 0.0, 0.0, 1.0, std::numeric_limits<double>::quiet_NaN()));
 }
 
 void TestValidChecks() {
@@ -756,11 +771,11 @@ bool InvalidAllocation() noexcept {
     return FTL_REQUIRE_ALLOCATION(pointer);
 }
 bool InvalidAddOverflow() noexcept {
-    [[maybe_unused]] const int large = __INT_MAX__;
+    [[maybe_unused]] const int large = 2147483647;
     return FTL_REQUIRE_ADD_OVERFLOW(large, 1);
 }
 bool InvalidMulOverflow() noexcept {
-    [[maybe_unused]] const int large = __INT_MAX__;
+    [[maybe_unused]] const int large = 2147483647;
     return FTL_REQUIRE_MUL_OVERFLOW(large, 2);
 }
 bool InvalidAligned() noexcept {
@@ -777,11 +792,13 @@ bool InvalidOverlap() noexcept {
     return FTL_REQUIRE_NO_OVERLAP(&values[0], span * 2, &values[1], span * 2);
 }
 bool InvalidFiniteNan() noexcept {
-    [[maybe_unused]] const float value = __builtin_nanf("");
+    [[maybe_unused]] const float value =
+        std::numeric_limits<float>::quiet_NaN();
     return FTL_REQUIRE_FINITE(value);
 }
 bool InvalidFiniteInf() noexcept {
-    [[maybe_unused]] const double value = __builtin_inf();
+    [[maybe_unused]] const double value =
+        std::numeric_limits<double>::infinity();
     return FTL_REQUIRE_FINITE(value);
 }
 bool InvalidDivisor() noexcept {
@@ -809,7 +826,8 @@ bool InvalidHeavyAligned() noexcept {
     return FTL_HEAVY_REQUIRE_ALIGNED(pointer, 16);
 }
 bool InvalidHeavyFinite() noexcept {
-    [[maybe_unused]] const double value = __builtin_nan("");
+    [[maybe_unused]] const double value =
+        std::numeric_limits<double>::quiet_NaN();
     return FTL_HEAVY_REQUIRE_FINITE(value);
 }
 bool InvalidHeavyNotFreed() noexcept {
@@ -1265,14 +1283,14 @@ struct SinkThreadArg {
 };
 
 ftl::sf::contract::uptr gSinkAddresses[2] = {0, 0};
-int gSinkStartFlag = 0;
+std::atomic<int> gSinkStartFlag{0};
 
 void* SinkWriterThread(void* raw) {
     SinkThreadArg* argument = static_cast<SinkThreadArg*>(raw);
     int& sink = ftl::sf::detail::OutOfBoundsSink<int>();
     gSinkAddresses[argument->index] =
         reinterpret_cast<ftl::sf::contract::uptr>(&sink);
-    while (__atomic_load_n(&gSinkStartFlag, __ATOMIC_ACQUIRE) == 0) {
+    while (gSinkStartFlag.load(std::memory_order_acquire) == 0) {
     }
     sink = argument->index + 1;
     for (int iteration = 0; iteration < 20000; ++iteration) {
@@ -1290,7 +1308,7 @@ void TestOutOfBoundsSinkThreads() {
 
     gSinkAddresses[0] = 0;
     gSinkAddresses[1] = 0;
-    __atomic_store_n(&gSinkStartFlag, 0, __ATOMIC_RELEASE);
+    gSinkStartFlag.store(0, std::memory_order_release);
     SinkThreadArg arguments[2] = {{0}, {1}};
     pthread_t first{};
     pthread_t second{};
@@ -1300,7 +1318,7 @@ void TestOutOfBoundsSinkThreads() {
         ::pthread_create(&second, nullptr, &SinkWriterThread, &arguments[1]);
     CHECK(firstCreated == 0);
     CHECK(secondCreated == 0);
-    __atomic_store_n(&gSinkStartFlag, 1, __ATOMIC_RELEASE);
+    gSinkStartFlag.store(1, std::memory_order_release);
     if (firstCreated == 0) {
         CHECK(::pthread_join(first, nullptr) == 0);
     }

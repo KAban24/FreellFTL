@@ -148,15 +148,19 @@ inline Error GetEnv(const char* key, BasicOsString<N>& out,
 ///
 /// `key` must pass `ValidateEnvName()` and `value` must be non-null; a non-null
 /// value may be empty and may contain `'='`. POSIX uses `setenv(key, value, 1)`.
-/// Windows uses `_putenv_s`, where an empty value removes the variable (see the
-/// platform note on `UnsetEnv`). Only the current process environment is
-/// affected; child processes spawned later inherit it unless `SpawnOptions`
-/// supplies an explicit environment.
+/// Windows uses `SetEnvironmentVariableA`, updating the Win32 process
+/// environment block; an empty value removes the variable because Win32 cannot
+/// store empty entries (see the platform note on `UnsetEnv`). The CRT `getenv`
+/// cache is not synchronized with the Win32 block on Windows. Only the current
+/// process environment is affected; child processes spawned later inherit it
+/// unless `SpawnOptions` supplies an explicit environment.
 ///
 /// `key` должен пройти `ValidateEnvName()`, `value` не должен быть nullptr;
 /// значение может быть пустым и содержать `'='`. POSIX использует
-/// `setenv(key, value, 1)`. Windows использует `_putenv_s`, где пустое значение
-/// удаляет переменную (см. примечание у `UnsetEnv`). Изменяется только
+/// `setenv(key, value, 1)`. Windows использует `SetEnvironmentVariableA` и
+/// обновляет блок окружения Win32; пустое значение удаляет переменную, так
+/// как Win32 не хранит пустые записи (см. примечание у `UnsetEnv`). Кэш CRT
+/// `getenv` в Windows с этим блоком не синхронизируется. Изменяется только
 /// окружение текущего процесса; дочерние процессы наследуют его при запуске,
 /// если `SpawnOptions` не задаёт собственное окружение.
 ///
@@ -173,13 +177,14 @@ inline Error GetEnv(const char* key, BasicOsString<N>& out,
 /// Удалить переменную окружения из текущего процесса.
 ///
 /// `key` must pass `ValidateEnvName()`. Removing a missing variable succeeds
-/// (`Error::None`). POSIX uses `unsetenv(key)`. Windows implements removal as
-/// `_putenv_s(key, "")`, which also deletes the variable.
+/// (`Error::None`). POSIX uses `unsetenv(key)`. Windows calls
+/// `SetEnvironmentVariableA(key, NULL)`, which removes the variable from the
+/// Win32 process environment block (the CRT `getenv` cache is not updated).
 ///
 /// `key` должен пройти `ValidateEnvName()`. Удаление отсутствующей переменной
 /// считается успехом (`Error::None`). POSIX использует `unsetenv(key)`.
-/// Windows реализует удаление как `_putenv_s(key, "")`, что также удаляет
-/// переменную.
+/// Windows вызывает `SetEnvironmentVariableA(key, NULL)` и удаляет переменную
+/// из блока окружения Win32 (кэш CRT `getenv` при этом не обновляется).
 [[nodiscard]] Error UnsetEnv(const char* key) noexcept;
 
 /// Test whether an environment variable exists (including an empty value).
@@ -187,15 +192,15 @@ inline Error GetEnv(const char* key, BasicOsString<N>& out,
 ///
 /// Returns false for a null/invalid key, on freestanding targets, or when the
 /// native lookup fails. On POSIX an empty value still exists (`getenv` returns
-/// a non-null pointer to `""`). On Windows the CRT cannot reliably distinguish
-/// an empty value from an absent variable, so `SetEnv(key, "")` removes the
-/// variable and `HasEnv` returns false afterward.
+/// a non-null pointer to `""`). On Windows the Win32 environment block cannot
+/// represent an empty value, so `SetEnv(key, "")` removes the variable and
+/// `HasEnv` returns false afterward.
 ///
 /// Возвращает false для nullptr/некорректного ключа, на freestanding-целях или
 /// при сбое нативного запроса. В POSIX пустое значение существует (`getenv`
-/// возвращает ненулевой указатель на `""`). В Windows CRT не различает пустое
-/// значение и отсутствие переменной, поэтому `SetEnv(key, "")` удаляет
-/// переменную, и затем `HasEnv` возвращает false.
+/// возвращает ненулевой указатель на `""`). В Windows блок окружения Win32 не
+/// представляет пустое значение, поэтому `SetEnv(key, "")` удаляет переменную,
+/// и затем `HasEnv` возвращает false.
 [[nodiscard]] bool HasEnv(const char* key) noexcept;
 
 /// Synchronous callback invoked for each environment entry during enumeration.

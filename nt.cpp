@@ -37,6 +37,21 @@ namespace nt {
 
 namespace {
 
+template <typename To, typename From>
+To CopyObjectBits(const From& source) noexcept {
+    static_assert(sizeof(To) == sizeof(From),
+                  "CopyObjectBits requires equal sizes");
+    To destination{};
+    const unsigned char* sourceBytes =
+        reinterpret_cast<const unsigned char*>(&source);
+    unsigned char* destinationBytes =
+        reinterpret_cast<unsigned char*>(&destination);
+    for (Size index = 0; index < sizeof(To); ++index) {
+        destinationBytes[index] = sourceBytes[index];
+    }
+    return destination;
+}
+
 // ---------------------------------------------------------------------------
 // Shared helpers / Общие помощники
 // ---------------------------------------------------------------------------
@@ -1739,9 +1754,7 @@ NativeStatus win32::BCryptGenRandomBytes(void* buffer, Size length) noexcept {
             return NativeStatus{Error::NotSupported,
                                 static_cast<Int64>(::GetLastError())};
         }
-        RtlGenRandomFn generator = nullptr;
-        void* rawProc = reinterpret_cast<void*>(proc);
-        __builtin_memcpy(&generator, &rawProc, sizeof(generator));
+        RtlGenRandomFn generator = CopyObjectBits<RtlGenRandomFn>(proc);
         if (generator(out + offset, static_cast<ULONG>(chunk)) == 0) {
             return NativeStatus{Error::IoError,
                                 static_cast<Int64>(::GetLastError())};

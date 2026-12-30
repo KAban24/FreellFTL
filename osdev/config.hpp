@@ -5,6 +5,15 @@
 
 #include "../types.hpp"
 
+#if defined(_MSC_VER)
+#  include <intrin.h>
+#  if defined(_M_X64) || defined(_M_IX86)
+#    include <immintrin.h>
+#  elif defined(_M_ARM64)
+#    include <arm64intr.h>
+#  endif
+#endif
+
 // Core freestanding / kernel defines.
 #ifndef FTL_OSDEV
 #define FTL_OSDEV 1
@@ -140,24 +149,50 @@ constexpr bool isAligned(Size value, Size alignment) noexcept {
 FTL_OSDEV_ALWAYS_INLINE void compilerBarrier() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
     __asm__ __volatile__("" ::: "memory");
+#elif defined(_MSC_VER)
+    _ReadWriteBarrier();
 #endif
 }
 
 FTL_OSDEV_ALWAYS_INLINE void memoryBarrier() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#elif defined(_MSC_VER)
+#  if defined(_M_X64) || defined(_M_IX86)
+    _mm_mfence();
+#  elif defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_SY);
+#  else
+#    error "FTL osdev: unsupported MSVC architecture for memoryBarrier"
+#  endif
 #endif
 }
 
 FTL_OSDEV_ALWAYS_INLINE void acquireBarrier() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+#  if defined(_M_X64) || defined(_M_IX86)
+    _ReadWriteBarrier();
+#  elif defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_ISHLD);
+#  else
+#    error "FTL osdev: unsupported MSVC architecture for acquireBarrier"
+#  endif
 #endif
 }
 
 FTL_OSDEV_ALWAYS_INLINE void releaseBarrier() noexcept {
 #if defined(__GNUC__) || defined(__clang__)
     __atomic_thread_fence(__ATOMIC_RELEASE);
+#elif defined(_MSC_VER)
+#  if defined(_M_X64) || defined(_M_IX86)
+    _ReadWriteBarrier();
+#  elif defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_ISHST);
+#  else
+#    error "FTL osdev: unsupported MSVC architecture for releaseBarrier"
+#  endif
 #endif
 }
 

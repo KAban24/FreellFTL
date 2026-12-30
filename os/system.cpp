@@ -171,6 +171,21 @@ Error AppendUnsignedDecimal(OsString& out, DWORD value) noexcept {
     return Error::None;
 }
 
+template <typename To, typename From>
+To CopyObjectBits(const From& source) noexcept {
+    static_assert(sizeof(To) == sizeof(From),
+                  "CopyObjectBits requires equal sizes");
+    To destination{};
+    const unsigned char* sourceBytes =
+        reinterpret_cast<const unsigned char*>(&source);
+    unsigned char* destinationBytes =
+        reinterpret_cast<unsigned char*>(&destination);
+    for (Size index = 0; index < sizeof(To); ++index) {
+        destinationBytes[index] = sourceBytes[index];
+    }
+    return destination;
+}
+
 Result<OsString> WindowsVersionString() noexcept {
     using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
     HMODULE module = ::GetModuleHandleW(L"ntdll.dll");
@@ -181,9 +196,7 @@ Result<OsString> WindowsVersionString() noexcept {
     if (proc == nullptr) {
         return Result<OsString>(Error::IoError);
     }
-    RtlGetVersionFn getVersion = nullptr;
-    void* rawProc = reinterpret_cast<void*>(proc);
-    __builtin_memcpy(&getVersion, &rawProc, sizeof(getVersion));
+    RtlGetVersionFn getVersion = CopyObjectBits<RtlGetVersionFn>(proc);
     OSVERSIONINFOW version{};
     version.dwOSVersionInfoSize = sizeof(version);
     if (getVersion(&version) != 0) {

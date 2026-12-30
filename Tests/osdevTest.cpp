@@ -70,6 +70,58 @@ void testSyncAndMmio() {
     CHECK(ftl::osdev::mmio::read32(addr) == 0x12345678u);
 }
 
+void testAtomicsAndLocks() {
+    ftl::osdev::atomic<ftl::Int32> signedValue(-5);
+    CHECK(signedValue.load() == -5);
+    signedValue.store(-7, ftl::osdev::memOrder::release);
+    CHECK(signedValue.load(ftl::osdev::memOrder::acquire) == -7);
+    CHECK(signedValue.fetchAdd(2) == -7);
+    CHECK(signedValue.load() == -5);
+    CHECK(signedValue.fetchSub(4) == -5);
+    CHECK(signedValue.load() == -9);
+    signedValue.store(2147483647);
+    CHECK(signedValue.fetchAdd(1) == 2147483647);
+    CHECK(signedValue.load() == -2147483647 - 1);
+
+    ftl::osdev::atomic<ftl::Uint64> wide(0x0102030405060708ULL);
+    CHECK(wide.load() == 0x0102030405060708ULL);
+    ftl::Uint64 expected = 0x0102030405060708ULL;
+    CHECK(wide.compareExchangeStrong(expected, 0xF0E0D0C0B0A09080ULL));
+    CHECK(wide.load() == 0xF0E0D0C0B0A09080ULL);
+    expected = 1ULL;
+    CHECK(!wide.compareExchangeWeak(expected, 2ULL));
+    CHECK(expected == 0xF0E0D0C0B0A09080ULL);
+    CHECK(wide.compareExchangeWeak(expected, 0x1122334455667788ULL));
+    CHECK(wide.load() == 0x1122334455667788ULL);
+
+    int first = 1;
+    int second = 2;
+    ftl::osdev::atomic<int*> pointer(&first);
+    CHECK(pointer.load() == &first);
+    int* expectedPointer = &first;
+    CHECK(pointer.compareExchangeStrong(expectedPointer, &second));
+    CHECK(pointer.load() == &second);
+    CHECK(pointer.exchange(&first) == &second);
+    CHECK(pointer.load() == &first);
+
+    ftl::osdev::ticketLock ticket;
+    ticket.lock();
+    CHECK(!ticket.tryLock());
+    ticket.unlock();
+    CHECK(ticket.tryLock());
+    ticket.unlock();
+
+    ftl::osdev::rwSpinlock rw;
+    rw.lockRead();
+    CHECK(!rw.tryLockWrite());
+    rw.unlockRead();
+    CHECK(rw.tryLockWrite());
+    rw.unlockWrite();
+    rw.lockWrite();
+    CHECK(!rw.tryLockRead());
+    rw.unlockWrite();
+}
+
 void testTimerAndRng() {
     ftl::osdev::tickTimer timer;
     timer.reset(10);
@@ -141,6 +193,7 @@ int main() {
     static_assert(ftl::osdev::kExperimental);
     testAllocators();
     testSyncAndMmio();
+    testAtomicsAndLocks();
     testTimerAndRng();
     testScheduler();
     testRamFs();

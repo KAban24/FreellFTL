@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
-#include <unistd.h>
+#if !defined(_WIN32)
+#  include <unistd.h>
+#endif
 
 namespace {
 

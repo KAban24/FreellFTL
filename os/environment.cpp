@@ -18,6 +18,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#if !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include "sys.hpp"
 #include "sys.hpp"
@@ -46,28 +49,6 @@ namespace {
 
 #if !FTL_OS_FREESTANDING
 #if defined(_WIN32)
-Error MapCrtError(int code) noexcept {
-    switch (code) {
-        case 0:
-            return Error::None;
-        case ftl::sys::EINVAL:
-            return Error::InvalidArgument;
-        case ftl::sys::ENOMEM:
-            return Error::OutOfMemory;
-        case ftl::sys::EACCES:
-            return Error::PermissionDenied;
-        case ftl::sys::ENOENT:
-            return Error::NotFound;
-        case ftl::sys::EEXIST:
-            return Error::AlreadyExists;
-        case ftl::sys::ERANGE:
-        case ftl::sys::EOVERFLOW:
-            return Error::Overflow;
-        default:
-            return Error::IoError;
-    }
-}
-
 Error MapWin32Error(DWORD code) noexcept {
     switch (code) {
         case ERROR_SUCCESS:
@@ -277,9 +258,14 @@ Error SetEnv(const char* key, const char* value) noexcept {
     if (value == nullptr) {
         return Error::InvalidArgument;
     }
-    const errno_t status = ::_putenv_s(key, value);
-    if (status != 0) {
-        return MapCrtError(static_cast<int>(status));
+    const char* stored = value[0] == '\0' ? nullptr : value;
+    ::SetLastError(ERROR_SUCCESS);
+    if (!::SetEnvironmentVariableA(key, stored)) {
+        const DWORD lastError = ::GetLastError();
+        if (stored == nullptr && lastError == ERROR_ENVVAR_NOT_FOUND) {
+            return Error::None;
+        }
+        return MapWin32Error(lastError);
     }
     return Error::None;
 }
@@ -289,9 +275,13 @@ Error UnsetEnv(const char* key) noexcept {
     if (keyError != Error::None) {
         return keyError;
     }
-    const errno_t status = ::_putenv_s(key, "");
-    if (status != 0) {
-        return MapCrtError(static_cast<int>(status));
+    ::SetLastError(ERROR_SUCCESS);
+    if (!::SetEnvironmentVariableA(key, nullptr)) {
+        const DWORD lastError = ::GetLastError();
+        if (lastError == ERROR_ENVVAR_NOT_FOUND) {
+            return Error::None;
+        }
+        return MapWin32Error(lastError);
     }
     return Error::None;
 }

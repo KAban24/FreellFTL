@@ -11,6 +11,16 @@
 #include "containment.hpp"
 #include "forensics.hpp"
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN 1
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX 1
+#  endif
+#  include <windows.h>
+#endif
+
 namespace ftl::sf::contract {
 namespace {
 
@@ -94,14 +104,16 @@ void* gContractRateUser = nullptr;
 unsigned int gContractHookLock = 0;
 
 inline void LockContractHooks() noexcept {
-    while (__atomic_exchange_n(&gContractHookLock, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        while (__atomic_load_n(&gContractHookLock, __ATOMIC_RELAXED) != 0u) {
+    while (::ftl::sf::containment::detail::atomicExchangeAcquire(
+               gContractHookLock, 1u) != 0u) {
+        while (::ftl::sf::containment::detail::atomicLoadRelaxed(
+                   gContractHookLock) != 0u) {
         }
     }
 }
 
 inline void UnlockContractHooks() noexcept {
-    __atomic_store_n(&gContractHookLock, 0u, __ATOMIC_RELEASE);
+    ::ftl::sf::containment::detail::atomicStoreRelease(gContractHookLock, 0u);
 }
 
 struct HookSnapshot {
@@ -241,10 +253,10 @@ void WriteStderrRaw(const char* data, usize length) noexcept {
     }
 #elif defined(__unix__) || defined(__APPLE__)
     extern "C" long write(int fileDescriptor, const void* buffer,
-                          __SIZE_TYPE__ count);
+                          usize count);
     while (length > 0) {
         const long result =
-            write(2, data, static_cast<__SIZE_TYPE__>(length));
+            write(2, data, static_cast<usize>(length));
         if (result == -4) {
             continue;
         }
@@ -254,6 +266,23 @@ void WriteStderrRaw(const char* data, usize length) noexcept {
         const usize written = static_cast<usize>(result);
         data += written;
         length -= written;
+    }
+#elif defined(_WIN32)
+    HANDLE handle = ::GetStdHandle(STD_ERROR_HANDLE);
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    while (length > 0) {
+        const DWORD request =
+            length > 0x7FFFFFFFu ? 0x7FFFFFFFu
+                                 : static_cast<DWORD>(length);
+        DWORD written = 0;
+        if (::WriteFile(handle, data, request, &written, nullptr) == 0 ||
+            written == 0) {
+            break;
+        }
+        data += written;
+        length -= static_cast<usize>(written);
     }
 #else
     (void)data;

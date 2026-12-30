@@ -77,6 +77,11 @@
 //     умолчанию (HasOutOfBoundsSinkV<T> == false) используйте trap fallback.
 
 #include "config.hpp"
+#include "types.hpp"
+
+#if defined(_MSC_VER)
+#  include <intrin.h>
+#endif
 
 // Tier activation flags usable in #if and if constexpr.
 // Флаги активных уровней: пригодны в #if и if constexpr.
@@ -127,8 +132,8 @@ namespace ftl {
 
 namespace ftl::sf::contract {
 
-using usize = __SIZE_TYPE__;
-using uptr = __UINTPTR_TYPE__;
+using usize = ::ftl::Size;
+using uptr = ::ftl::UintPtr;
 
 // Contract categories used for diagnostics and policy reports.
 // Категории контрактов для диагностики и отчётов.
@@ -352,6 +357,229 @@ template <typename T>
 inline constexpr bool IsSignedType =
     IsSignedImpl<typename RemoveCv<T>::Type>::value;
 
+template <usize N>
+struct UnsignedBySize;
+template <>
+struct UnsignedBySize<1> {
+    using Type = unsigned char;
+};
+template <>
+struct UnsignedBySize<2> {
+    using Type = unsigned short;
+};
+template <>
+struct UnsignedBySize<4> {
+    using Type = unsigned int;
+};
+template <>
+struct UnsignedBySize<8> {
+    using Type = unsigned long long;
+};
+
+template <typename T>
+constexpr T MaxValue() noexcept {
+    using Value = typename RemoveCv<T>::Type;
+    using Unsigned = typename UnsignedBySize<sizeof(Value)>::Type;
+    if constexpr (IsSignedType<Value>) {
+        const unsigned bits = static_cast<unsigned>(sizeof(Value) * 8u);
+        return static_cast<Value>(
+            (static_cast<Unsigned>(1) << (bits - 1u)) - 1u);
+    } else {
+        return static_cast<Value>(~static_cast<Unsigned>(0));
+    }
+}
+
+template <typename T>
+constexpr T MinValue() noexcept {
+    using Value = typename RemoveCv<T>::Type;
+    if constexpr (IsSignedType<Value>) {
+        return static_cast<Value>(-MaxValue<Value>() - 1);
+    } else {
+        return static_cast<Value>(0);
+    }
+}
+
+template <typename To, typename From>
+constexpr bool FitsIn(From value) noexcept {
+    using ToType = typename RemoveCv<To>::Type;
+    using FromType = typename RemoveCv<From>::Type;
+    if constexpr (IsSame<ToType, FromType>::value) {
+        return true;
+    } else if constexpr (IsSignedType<ToType>) {
+        if constexpr (IsSignedType<FromType>) {
+            if constexpr (sizeof(FromType) <= sizeof(ToType)) {
+                return true;
+            } else {
+                return value >= static_cast<FromType>(MinValue<ToType>()) &&
+                       value <= static_cast<FromType>(MaxValue<ToType>());
+            }
+        } else {
+            if constexpr (sizeof(FromType) < sizeof(ToType)) {
+                return true;
+            } else {
+                using UnsignedTo = typename UnsignedBySize<sizeof(ToType)>::Type;
+                const UnsignedTo maxTo =
+                    static_cast<UnsignedTo>(MaxValue<ToType>());
+                if constexpr (sizeof(FromType) == sizeof(ToType)) {
+                    return static_cast<UnsignedTo>(value) <= maxTo;
+                } else {
+                    return value <= static_cast<FromType>(maxTo);
+                }
+            }
+        }
+    } else {
+        if constexpr (IsSignedType<FromType>) {
+            if (value < static_cast<FromType>(0)) {
+                return false;
+            }
+            if constexpr (sizeof(FromType) <= sizeof(ToType)) {
+                return true;
+            } else {
+                using UnsignedFrom =
+                    typename UnsignedBySize<sizeof(FromType)>::Type;
+                const UnsignedFrom maxTo =
+                    static_cast<UnsignedFrom>(MaxValue<ToType>());
+                return static_cast<UnsignedFrom>(value) <= maxTo;
+            }
+        } else {
+            if constexpr (sizeof(FromType) <= sizeof(ToType)) {
+                return true;
+            } else {
+                using UnsignedFrom =
+                    typename UnsignedBySize<sizeof(FromType)>::Type;
+                const UnsignedFrom maxTo =
+                    static_cast<UnsignedFrom>(MaxValue<ToType>());
+                return value <= maxTo;
+            }
+        }
+    }
+}
+
+struct CheckedOperand {
+    bool negative;
+    unsigned long long magnitude;
+};
+
+template <typename T>
+constexpr CheckedOperand SplitCheckedOperand(T value) noexcept {
+    using Type = typename RemoveCv<T>::Type;
+    using Unsigned = typename UnsignedBySize<sizeof(Type)>::Type;
+    if constexpr (IsSignedType<Type>) {
+        if (value < static_cast<Type>(0)) {
+            const Unsigned bits = static_cast<Unsigned>(value);
+            return CheckedOperand{
+                true, static_cast<unsigned long long>(
+                          static_cast<Unsigned>(static_cast<Unsigned>(0) - bits))};
+        }
+    }
+    return CheckedOperand{false, static_cast<unsigned long long>(value)};
+}
+
+template <typename ResultType>
+constexpr unsigned long long CheckedMaxMagnitude(bool negative) noexcept {
+    using Type = typename RemoveCv<ResultType>::Type;
+    constexpr unsigned bits = static_cast<unsigned>(sizeof(Type) * 8u);
+    if constexpr (IsSignedType<Type>) {
+        const unsigned long long signBit =
+            static_cast<unsigned long long>(1) << (bits - 1u);
+        return negative ? signBit : signBit - 1u;
+    } else {
+        (void)negative;
+        return bits == 64u
+                   ? ~static_cast<unsigned long long>(0)
+                   : (static_cast<unsigned long long>(1) << bits) - 1u;
+    }
+}
+
+template <typename ResultType>
+constexpr ResultType MakeCheckedResult(bool negative,
+                                       unsigned long long magnitude) noexcept {
+    using Type = typename RemoveCv<ResultType>::Type;
+    using Unsigned = typename UnsignedBySize<sizeof(Type)>::Type;
+    if constexpr (IsSignedType<Type>) {
+        constexpr unsigned bits = static_cast<unsigned>(sizeof(Type) * 8u);
+        const unsigned long long signBit =
+            static_cast<unsigned long long>(1) << (bits - 1u);
+        if (negative) {
+            if (magnitude == 0u) {
+                return static_cast<Type>(0);
+            }
+            if (magnitude == signBit) {
+                return MinValue<Type>();
+            }
+            if (magnitude < signBit) {
+                return static_cast<Type>(-static_cast<Type>(magnitude));
+            }
+        } else if (magnitude < signBit) {
+            return static_cast<Type>(magnitude);
+        }
+    } else if (!negative && magnitude <= CheckedMaxMagnitude<Type>(false)) {
+        return static_cast<Type>(magnitude);
+    }
+    const unsigned long long wrapped =
+        negative ? static_cast<unsigned long long>(
+                       static_cast<unsigned long long>(0) - magnitude)
+                 : magnitude;
+    return static_cast<Type>(static_cast<Unsigned>(wrapped));
+}
+
+template <typename A, typename B, typename Result>
+constexpr bool CheckedAddFallback(A a, B b, Result& result) noexcept {
+    using ResultType = typename RemoveCv<Result>::Type;
+    const CheckedOperand left = SplitCheckedOperand(a);
+    const CheckedOperand right = SplitCheckedOperand(b);
+    bool negative = false;
+    unsigned long long magnitude = 0;
+    bool magnitudeOverflow = false;
+    if (left.negative == right.negative) {
+        magnitude = left.magnitude + right.magnitude;
+        magnitudeOverflow = magnitude < left.magnitude;
+        negative = left.negative;
+    } else if (left.magnitude >= right.magnitude) {
+        negative = left.negative;
+        magnitude = left.magnitude - right.magnitude;
+    } else {
+        negative = right.negative;
+        magnitude = right.magnitude - left.magnitude;
+    }
+    if (magnitude == 0u) {
+        negative = false;
+    }
+    bool fits = !magnitudeOverflow;
+    if (fits && negative && !IsSignedType<ResultType>) {
+        fits = false;
+    }
+    if (fits) {
+        fits = magnitude <= CheckedMaxMagnitude<ResultType>(negative);
+    }
+    result = MakeCheckedResult<ResultType>(negative, magnitude);
+    return fits;
+}
+
+template <typename A, typename B, typename Result>
+constexpr bool CheckedMulFallback(A a, B b, Result& result) noexcept {
+    using ResultType = typename RemoveCv<Result>::Type;
+    const CheckedOperand left = SplitCheckedOperand(a);
+    const CheckedOperand right = SplitCheckedOperand(b);
+    const bool negative =
+        (left.magnitude != 0u && right.magnitude != 0u) &&
+        (left.negative != right.negative);
+    const unsigned long long magnitude = left.magnitude * right.magnitude;
+    const bool magnitudeOverflow =
+        left.magnitude != 0u &&
+        right.magnitude >
+            ~static_cast<unsigned long long>(0) / left.magnitude;
+    bool fits = !magnitudeOverflow;
+    if (fits && negative && !IsSignedType<ResultType>) {
+        fits = false;
+    }
+    if (fits) {
+        fits = magnitude <= CheckedMaxMagnitude<ResultType>(negative);
+    }
+    result = MakeCheckedResult<ResultType>(negative, magnitude);
+    return fits;
+}
+
 template <typename T>
 inline constexpr bool IsFloatType =
     IsSame<typename RemoveCv<T>::Type, float>::value ||
@@ -493,12 +721,9 @@ inline constexpr bool NoOverlap(APtr a, ALen aLength, BPtr b,
 
 // Float/double finiteness: rejects NaN and +/-Inf via exponent bits.
 // Конечность float/double: отвергает NaN и +/-Inf по битам экспоненты.
-#if defined(__has_builtin)
-#  if __has_builtin(__builtin_bit_cast)
-#    define FTL_DETAIL_CONTRACT_BIT_CAST 1
-#  endif
-#endif
-#ifndef FTL_DETAIL_CONTRACT_BIT_CAST
+#if FTL_HAS_BUILTIN_BIT_CAST
+#  define FTL_DETAIL_CONTRACT_BIT_CAST 1
+#else
 #  define FTL_DETAIL_CONTRACT_BIT_CAST 0
 #endif
 
@@ -525,15 +750,21 @@ inline bool IsFinite(T value) noexcept {
     static_assert(detail::IsFloatType<T>,
                   "FTL-CONT-01: IsFinite expects float or double");
     if constexpr (sizeof(T) == 4) {
-        unsigned int bits = 0;
         const float narrowed = static_cast<float>(value);
-        __builtin_memcpy(&bits, &narrowed, sizeof(bits));
-        return (bits & 0x7F800000u) != 0x7F800000u;
+        union {
+            float f;
+            unsigned int u;
+        } cast;
+        cast.f = narrowed;
+        return (cast.u & 0x7F800000u) != 0x7F800000u;
     } else {
-        unsigned long long bits = 0;
         const double narrowed = static_cast<double>(value);
-        __builtin_memcpy(&bits, &narrowed, sizeof(bits));
-        return (bits & 0x7FF0000000000000ull) != 0x7FF0000000000000ull;
+        union {
+            double d;
+            unsigned long long u;
+        } cast;
+        cast.d = narrowed;
+        return (cast.u & 0x7FF0000000000000ull) != 0x7FF0000000000000ull;
     }
 }
 #endif
@@ -545,31 +776,40 @@ inline constexpr bool IsNonZeroDivisor(T value) noexcept {
     return value != static_cast<T>(0);
 }
 
-// Checked integer arithmetic via compiler overflow builtins. CheckedAdd and
-// CheckedMul return true and store result when no overflow; false otherwise.
-// Проверяемая арифметика: true и результат без переполнения, иначе false.
+// Checked integer arithmetic via compiler overflow builtins with a portable
+// fallback for toolchains without them (MSVC).
+// Проверяемая арифметика: встроенные функции переполнения + переносимый
+// резервный путь для MSVC.
 template <typename A, typename B, typename Result>
 inline constexpr bool CheckedAdd(A a, B b, Result& result) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
     return !__builtin_add_overflow(a, b, &result);
+#else
+    return detail::CheckedAddFallback(a, b, result);
+#endif
 }
 
 template <typename A, typename B, typename Result>
 inline constexpr bool CheckedMul(A a, B b, Result& result) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
     return !__builtin_mul_overflow(a, b, &result);
+#else
+    return detail::CheckedMulFallback(a, b, result);
+#endif
 }
 
 template <typename A, typename B>
 inline constexpr bool AddOverflows(A a, B b) noexcept {
     using Result = decltype(a + b);
     Result result{};
-    return __builtin_add_overflow(a, b, &result);
+    return !CheckedAdd(a, b, result);
 }
 
 template <typename A, typename B>
 inline constexpr bool MulOverflows(A a, B b) noexcept {
-    using Result = decltype(a + b);
+    using Result = decltype(a * b);
     Result result{};
-    return __builtin_mul_overflow(a, b, &result);
+    return !CheckedMul(a, b, result);
 }
 
 // Quaternion normalized predicate: finite components and

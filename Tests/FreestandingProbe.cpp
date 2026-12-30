@@ -63,6 +63,10 @@ int FreestandingProbeMain(int, char**) {
     return (first != 0u && first == second) ? 0 : 1;
 }
 
+#if defined(_MSC_VER)
+int main(int argc, char** argv) {
+#else
 extern "C" int main(int argc, char** argv) {
+#endif
     return FreestandingProbeMain(argc, argv);
 }

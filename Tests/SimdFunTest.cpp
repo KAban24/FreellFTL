@@ -58,7 +58,8 @@ int main() {
         input[i] = static_cast<float>(i);
     }
     bool ok = true;
-#if defined(__x86_64__) || defined(__i386__)
+#if (defined(__x86_64__) || defined(__i386__)) && \
+    (defined(__GNUC__) || defined(__clang__))
     if (__builtin_cpu_supports("sse2")) {
         Axpy128(output, input, kCount);
         ok = Check(output, kCount, 2.0f, 1.0f) && ok;

@@ -5,6 +5,14 @@
 
 #include "types.hpp"
 
+// Hosted POSIX builds may include <errno.h> from any translation unit before
+// or after this header. Include it first so the macro redirection below owns
+// the definitions and later includes keep the same kE* mapping.
+#if !defined(_WIN32) && !defined(FTL_SYS_FREESTANDING) && \
+    (!defined(__STDC_HOSTED__) || (__STDC_HOSTED__ == 1))
+#  include <errno.h>
+#endif
+
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN 1
@@ -12,7 +20,13 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX 1
 #  endif
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0A00
+#  endif
 #  include <windows.h>
+#endif
+#if defined(_MSC_VER)
+#  include <intrin.h>
 #endif
 
 #if defined(__SANITIZE_THREAD__)
@@ -128,169 +142,337 @@ inline long RawSyscall(long, long = 0, long = 0, long = 0,
 #endif
 
 #if defined(__linux__)
-inline constexpr int EPERM = 1;
-inline constexpr int ENOENT = 2;
-inline constexpr int ESRCH = 3;
-inline constexpr int EINTR = 4;
-inline constexpr int EIO = 5;
-inline constexpr int ENXIO = 6;
-inline constexpr int E2BIG = 7;
-inline constexpr int ENOEXEC = 8;
-inline constexpr int EBADF = 9;
-inline constexpr int ECHILD = 10;
-inline constexpr int EAGAIN = 11;
-inline constexpr int EWOULDBLOCK = 11;
-inline constexpr int ENOMEM = 12;
-inline constexpr int EACCES = 13;
-inline constexpr int EFAULT = 14;
-inline constexpr int EBUSY = 16;
-inline constexpr int EEXIST = 17;
-inline constexpr int EXDEV = 18;
-inline constexpr int ENODEV = 19;
-inline constexpr int ENOTDIR = 20;
-inline constexpr int EISDIR = 21;
-inline constexpr int EINVAL = 22;
-inline constexpr int ENFILE = 23;
-inline constexpr int EMFILE = 24;
-inline constexpr int ENOTTY = 25;
-inline constexpr int ETXTBSY = 26;
-inline constexpr int EFBIG = 27;
-inline constexpr int ENOSPC = 28;
-inline constexpr int ESPIPE = 29;
-inline constexpr int EROFS = 30;
-inline constexpr int EMLINK = 31;
-inline constexpr int EPIPE = 32;
-inline constexpr int EDOM = 33;
-inline constexpr int ERANGE = 34;
-inline constexpr int EDEADLK = 35;
-inline constexpr int ENAMETOOLONG = 36;
-inline constexpr int ENOLCK = 37;
-inline constexpr int ENOSYS = 38;
-inline constexpr int ENOTEMPTY = 39;
-inline constexpr int ELOOP = 40;
-inline constexpr int ENOMSG = 42;
-inline constexpr int ENODATA = 61;
-inline constexpr int ETIME = 62;
-inline constexpr int EBADMSG = 74;
-inline constexpr int EOVERFLOW = 75;
-inline constexpr int EILSEQ = 84;
-inline constexpr int ENOTSOCK = 88;
-inline constexpr int EDESTADDRREQ = 89;
-inline constexpr int EMSGSIZE = 90;
-inline constexpr int EPROTOTYPE = 91;
-inline constexpr int ENOPROTOOPT = 92;
-inline constexpr int EPROTONOSUPPORT = 93;
-inline constexpr int ESOCKTNOSUPPORT = 94;
-inline constexpr int EOPNOTSUPP = 95;
-inline constexpr int EPFNOSUPPORT = 96;
-inline constexpr int EAFNOSUPPORT = 97;
-inline constexpr int EADDRINUSE = 98;
-inline constexpr int EADDRNOTAVAIL = 99;
-inline constexpr int ENETDOWN = 100;
-inline constexpr int ENETUNREACH = 101;
-inline constexpr int ENETRESET = 102;
-inline constexpr int ECONNABORTED = 103;
-inline constexpr int ECONNRESET = 104;
-inline constexpr int ENOBUFS = 105;
-inline constexpr int EISCONN = 106;
-inline constexpr int ENOTCONN = 107;
-inline constexpr int ESHUTDOWN = 108;
-inline constexpr int ETOOMANYREFS = 109;
-inline constexpr int ETIMEDOUT = 110;
-inline constexpr int ECONNREFUSED = 111;
-inline constexpr int EHOSTDOWN = 112;
-inline constexpr int EHOSTUNREACH = 113;
-inline constexpr int EALREADY = 114;
-inline constexpr int EINPROGRESS = 115;
-inline constexpr int ESTALE = 116;
-inline constexpr int ECANCELED = 125;
-inline constexpr int ENOTSUP = ftl::sys::EOPNOTSUPP;
-inline constexpr int EDEADLOCK = ftl::sys::EDEADLK;
-inline constexpr int EDQUOT = 122;
-inline constexpr int EOWNERDEAD = 130;
-inline constexpr int ENOTRECOVERABLE = 131;
+inline constexpr int kEPERM = 1;
+inline constexpr int kENOENT = 2;
+inline constexpr int kESRCH = 3;
+inline constexpr int kEINTR = 4;
+inline constexpr int kEIO = 5;
+inline constexpr int kENXIO = 6;
+inline constexpr int kE2BIG = 7;
+inline constexpr int kENOEXEC = 8;
+inline constexpr int kEBADF = 9;
+inline constexpr int kECHILD = 10;
+inline constexpr int kEAGAIN = 11;
+inline constexpr int kEWOULDBLOCK = 11;
+inline constexpr int kENOMEM = 12;
+inline constexpr int kEACCES = 13;
+inline constexpr int kEFAULT = 14;
+inline constexpr int kEBUSY = 16;
+inline constexpr int kEEXIST = 17;
+inline constexpr int kEXDEV = 18;
+inline constexpr int kENODEV = 19;
+inline constexpr int kENOTDIR = 20;
+inline constexpr int kEISDIR = 21;
+inline constexpr int kEINVAL = 22;
+inline constexpr int kENFILE = 23;
+inline constexpr int kEMFILE = 24;
+inline constexpr int kENOTTY = 25;
+inline constexpr int kETXTBSY = 26;
+inline constexpr int kEFBIG = 27;
+inline constexpr int kENOSPC = 28;
+inline constexpr int kESPIPE = 29;
+inline constexpr int kEROFS = 30;
+inline constexpr int kEMLINK = 31;
+inline constexpr int kEPIPE = 32;
+inline constexpr int kEDOM = 33;
+inline constexpr int kERANGE = 34;
+inline constexpr int kEDEADLK = 35;
+inline constexpr int kENAMETOOLONG = 36;
+inline constexpr int kENOLCK = 37;
+inline constexpr int kENOSYS = 38;
+inline constexpr int kENOTEMPTY = 39;
+inline constexpr int kELOOP = 40;
+inline constexpr int kENOMSG = 42;
+inline constexpr int kENODATA = 61;
+inline constexpr int kETIME = 62;
+inline constexpr int kEBADMSG = 74;
+inline constexpr int kEOVERFLOW = 75;
+inline constexpr int kEILSEQ = 84;
+inline constexpr int kENOTSOCK = 88;
+inline constexpr int kEDESTADDRREQ = 89;
+inline constexpr int kEMSGSIZE = 90;
+inline constexpr int kEPROTOTYPE = 91;
+inline constexpr int kENOPROTOOPT = 92;
+inline constexpr int kEPROTONOSUPPORT = 93;
+inline constexpr int kESOCKTNOSUPPORT = 94;
+inline constexpr int kEOPNOTSUPP = 95;
+inline constexpr int kEPFNOSUPPORT = 96;
+inline constexpr int kEAFNOSUPPORT = 97;
+inline constexpr int kEADDRINUSE = 98;
+inline constexpr int kEADDRNOTAVAIL = 99;
+inline constexpr int kENETDOWN = 100;
+inline constexpr int kENETUNREACH = 101;
+inline constexpr int kENETRESET = 102;
+inline constexpr int kECONNABORTED = 103;
+inline constexpr int kECONNRESET = 104;
+inline constexpr int kENOBUFS = 105;
+inline constexpr int kEISCONN = 106;
+inline constexpr int kENOTCONN = 107;
+inline constexpr int kESHUTDOWN = 108;
+inline constexpr int kETOOMANYREFS = 109;
+inline constexpr int kETIMEDOUT = 110;
+inline constexpr int kECONNREFUSED = 111;
+inline constexpr int kEHOSTDOWN = 112;
+inline constexpr int kEHOSTUNREACH = 113;
+inline constexpr int kEALREADY = 114;
+inline constexpr int kEINPROGRESS = 115;
+inline constexpr int kESTALE = 116;
+inline constexpr int kECANCELED = 125;
+inline constexpr int kENOTSUP = ftl::sys::kEOPNOTSUPP;
+inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
+inline constexpr int kEDQUOT = 122;
+inline constexpr int kEOWNERDEAD = 130;
+inline constexpr int kENOTRECOVERABLE = 131;
 #elif !defined(_WIN32)
-inline constexpr int EPERM = 1;
-inline constexpr int ENOENT = 2;
-inline constexpr int ESRCH = 3;
-inline constexpr int EINTR = 4;
-inline constexpr int EIO = 5;
-inline constexpr int ENXIO = 6;
-inline constexpr int E2BIG = 7;
-inline constexpr int ENOEXEC = 8;
-inline constexpr int EBADF = 9;
-inline constexpr int ECHILD = 10;
-inline constexpr int EAGAIN = 11;
-inline constexpr int EWOULDBLOCK = 11;
-inline constexpr int ENOMEM = 12;
-inline constexpr int EACCES = 13;
-inline constexpr int EFAULT = 14;
-inline constexpr int EBUSY = 16;
-inline constexpr int EEXIST = 17;
-inline constexpr int EXDEV = 18;
-inline constexpr int ENODEV = 19;
-inline constexpr int ENOTDIR = 20;
-inline constexpr int EISDIR = 21;
-inline constexpr int EINVAL = 22;
-inline constexpr int ENFILE = 23;
-inline constexpr int EMFILE = 24;
-inline constexpr int ENOTTY = 25;
-inline constexpr int ETXTBSY = 26;
-inline constexpr int EFBIG = 27;
-inline constexpr int ENOSPC = 28;
-inline constexpr int ESPIPE = 29;
-inline constexpr int EROFS = 30;
-inline constexpr int EMLINK = 31;
-inline constexpr int EPIPE = 32;
-inline constexpr int EDOM = 33;
-inline constexpr int ERANGE = 34;
-inline constexpr int EDEADLK = 35;
-inline constexpr int ENAMETOOLONG = 36;
-inline constexpr int ENOLCK = 37;
-inline constexpr int ENOSYS = 38;
-inline constexpr int ENOTEMPTY = 39;
-inline constexpr int ELOOP = 40;
-inline constexpr int ENOMSG = 42;
-inline constexpr int ENODATA = 61;
-inline constexpr int ETIME = 62;
-inline constexpr int EBADMSG = 74;
-inline constexpr int EOVERFLOW = 75;
-inline constexpr int EILSEQ = 84;
-inline constexpr int ENOTSOCK = 88;
-inline constexpr int EDESTADDRREQ = 89;
-inline constexpr int EMSGSIZE = 90;
-inline constexpr int EPROTOTYPE = 91;
-inline constexpr int ENOPROTOOPT = 92;
-inline constexpr int EPROTONOSUPPORT = 93;
-inline constexpr int ESOCKTNOSUPPORT = 94;
-inline constexpr int EOPNOTSUPP = 95;
-inline constexpr int EPFNOSUPPORT = 96;
-inline constexpr int EAFNOSUPPORT = 97;
-inline constexpr int EADDRINUSE = 98;
-inline constexpr int EADDRNOTAVAIL = 99;
-inline constexpr int ENETDOWN = 100;
-inline constexpr int ENETUNREACH = 101;
-inline constexpr int ENETRESET = 102;
-inline constexpr int ECONNABORTED = 103;
-inline constexpr int ECONNRESET = 104;
-inline constexpr int ENOBUFS = 105;
-inline constexpr int EISCONN = 106;
-inline constexpr int ENOTCONN = 107;
-inline constexpr int ESHUTDOWN = 108;
-inline constexpr int ETOOMANYREFS = 109;
-inline constexpr int ETIMEDOUT = 110;
-inline constexpr int ECONNREFUSED = 111;
-inline constexpr int EHOSTDOWN = 112;
-inline constexpr int EHOSTUNREACH = 113;
-inline constexpr int EALREADY = 114;
-inline constexpr int EINPROGRESS = 115;
-inline constexpr int ESTALE = 116;
-inline constexpr int ECANCELED = 125;
-inline constexpr int ENOTSUP = ftl::sys::EOPNOTSUPP;
-inline constexpr int EDEADLOCK = ftl::sys::EDEADLK;
-inline constexpr int EDQUOT = 122;
-inline constexpr int EOWNERDEAD = 130;
-inline constexpr int ENOTRECOVERABLE = 131;
+inline constexpr int kEPERM = 1;
+inline constexpr int kENOENT = 2;
+inline constexpr int kESRCH = 3;
+inline constexpr int kEINTR = 4;
+inline constexpr int kEIO = 5;
+inline constexpr int kENXIO = 6;
+inline constexpr int kE2BIG = 7;
+inline constexpr int kENOEXEC = 8;
+inline constexpr int kEBADF = 9;
+inline constexpr int kECHILD = 10;
+inline constexpr int kEAGAIN = 11;
+inline constexpr int kEWOULDBLOCK = 11;
+inline constexpr int kENOMEM = 12;
+inline constexpr int kEACCES = 13;
+inline constexpr int kEFAULT = 14;
+inline constexpr int kEBUSY = 16;
+inline constexpr int kEEXIST = 17;
+inline constexpr int kEXDEV = 18;
+inline constexpr int kENODEV = 19;
+inline constexpr int kENOTDIR = 20;
+inline constexpr int kEISDIR = 21;
+inline constexpr int kEINVAL = 22;
+inline constexpr int kENFILE = 23;
+inline constexpr int kEMFILE = 24;
+inline constexpr int kENOTTY = 25;
+inline constexpr int kETXTBSY = 26;
+inline constexpr int kEFBIG = 27;
+inline constexpr int kENOSPC = 28;
+inline constexpr int kESPIPE = 29;
+inline constexpr int kEROFS = 30;
+inline constexpr int kEMLINK = 31;
+inline constexpr int kEPIPE = 32;
+inline constexpr int kEDOM = 33;
+inline constexpr int kERANGE = 34;
+inline constexpr int kEDEADLK = 35;
+inline constexpr int kENAMETOOLONG = 36;
+inline constexpr int kENOLCK = 37;
+inline constexpr int kENOSYS = 38;
+inline constexpr int kENOTEMPTY = 39;
+inline constexpr int kELOOP = 40;
+inline constexpr int kENOMSG = 42;
+inline constexpr int kENODATA = 61;
+inline constexpr int kETIME = 62;
+inline constexpr int kEBADMSG = 74;
+inline constexpr int kEOVERFLOW = 75;
+inline constexpr int kEILSEQ = 84;
+inline constexpr int kENOTSOCK = 88;
+inline constexpr int kEDESTADDRREQ = 89;
+inline constexpr int kEMSGSIZE = 90;
+inline constexpr int kEPROTOTYPE = 91;
+inline constexpr int kENOPROTOOPT = 92;
+inline constexpr int kEPROTONOSUPPORT = 93;
+inline constexpr int kESOCKTNOSUPPORT = 94;
+inline constexpr int kEOPNOTSUPP = 95;
+inline constexpr int kEPFNOSUPPORT = 96;
+inline constexpr int kEAFNOSUPPORT = 97;
+inline constexpr int kEADDRINUSE = 98;
+inline constexpr int kEADDRNOTAVAIL = 99;
+inline constexpr int kENETDOWN = 100;
+inline constexpr int kENETUNREACH = 101;
+inline constexpr int kENETRESET = 102;
+inline constexpr int kECONNABORTED = 103;
+inline constexpr int kECONNRESET = 104;
+inline constexpr int kENOBUFS = 105;
+inline constexpr int kEISCONN = 106;
+inline constexpr int kENOTCONN = 107;
+inline constexpr int kESHUTDOWN = 108;
+inline constexpr int kETOOMANYREFS = 109;
+inline constexpr int kETIMEDOUT = 110;
+inline constexpr int kECONNREFUSED = 111;
+inline constexpr int kEHOSTDOWN = 112;
+inline constexpr int kEHOSTUNREACH = 113;
+inline constexpr int kEALREADY = 114;
+inline constexpr int kEINPROGRESS = 115;
+inline constexpr int kESTALE = 116;
+inline constexpr int kECANCELED = 125;
+inline constexpr int kENOTSUP = ftl::sys::kEOPNOTSUPP;
+inline constexpr int kEDEADLOCK = ftl::sys::kEDEADLK;
+inline constexpr int kEDQUOT = 122;
+inline constexpr int kEOWNERDEAD = 130;
+inline constexpr int kENOTRECOVERABLE = 131;
+#endif
+
+#if !defined(_WIN32)
+// Redirect hosted <errno.h> macros onto the kE* constants so qualified
+// ftl::sys::E* names survive macro expansion (see the Windows note below).
+#undef EPERM
+#undef ENOENT
+#undef ESRCH
+#undef EINTR
+#undef EIO
+#undef ENXIO
+#undef E2BIG
+#undef ENOEXEC
+#undef EBADF
+#undef ECHILD
+#undef EAGAIN
+#undef EWOULDBLOCK
+#undef ENOMEM
+#undef EACCES
+#undef EFAULT
+#undef EBUSY
+#undef EEXIST
+#undef EXDEV
+#undef ENODEV
+#undef ENOTDIR
+#undef EISDIR
+#undef EINVAL
+#undef ENFILE
+#undef EMFILE
+#undef ENOTTY
+#undef ETXTBSY
+#undef EFBIG
+#undef ENOSPC
+#undef ESPIPE
+#undef EROFS
+#undef EMLINK
+#undef EPIPE
+#undef EDOM
+#undef ERANGE
+#undef EDEADLK
+#undef ENAMETOOLONG
+#undef ENOLCK
+#undef ENOSYS
+#undef ENOTEMPTY
+#undef ELOOP
+#undef ENOMSG
+#undef ENODATA
+#undef ETIME
+#undef EBADMSG
+#undef EOVERFLOW
+#undef EILSEQ
+#undef ENOTSOCK
+#undef EDESTADDRREQ
+#undef EMSGSIZE
+#undef EPROTOTYPE
+#undef ENOPROTOOPT
+#undef EPROTONOSUPPORT
+#undef ESOCKTNOSUPPORT
+#undef EOPNOTSUPP
+#undef EPFNOSUPPORT
+#undef EAFNOSUPPORT
+#undef EADDRINUSE
+#undef EADDRNOTAVAIL
+#undef ENETDOWN
+#undef ENETUNREACH
+#undef ENETRESET
+#undef ECONNABORTED
+#undef ECONNRESET
+#undef ENOBUFS
+#undef EISCONN
+#undef ENOTCONN
+#undef ESHUTDOWN
+#undef ETOOMANYREFS
+#undef ETIMEDOUT
+#undef ECONNREFUSED
+#undef EHOSTDOWN
+#undef EHOSTUNREACH
+#undef EALREADY
+#undef EINPROGRESS
+#undef ESTALE
+#undef ECANCELED
+#undef ENOTSUP
+#undef EDEADLOCK
+#undef EDQUOT
+#undef EOWNERDEAD
+#undef ENOTRECOVERABLE
+#define EPERM kEPERM
+#define ENOENT kENOENT
+#define ESRCH kESRCH
+#define EINTR kEINTR
+#define EIO kEIO
+#define ENXIO kENXIO
+#define E2BIG kE2BIG
+#define ENOEXEC kENOEXEC
+#define EBADF kEBADF
+#define ECHILD kECHILD
+#define EAGAIN kEAGAIN
+#define EWOULDBLOCK kEWOULDBLOCK
+#define ENOMEM kENOMEM
+#define EACCES kEACCES
+#define EFAULT kEFAULT
+#define EBUSY kEBUSY
+#define EEXIST kEEXIST
+#define EXDEV kEXDEV
+#define ENODEV kENODEV
+#define ENOTDIR kENOTDIR
+#define EISDIR kEISDIR
+#define EINVAL kEINVAL
+#define ENFILE kENFILE
+#define EMFILE kEMFILE
+#define ENOTTY kENOTTY
+#define ETXTBSY kETXTBSY
+#define EFBIG kEFBIG
+#define ENOSPC kENOSPC
+#define ESPIPE kESPIPE
+#define EROFS kEROFS
+#define EMLINK kEMLINK
+#define EPIPE kEPIPE
+#define EDOM kEDOM
+#define ERANGE kERANGE
+#define EDEADLK kEDEADLK
+#define ENAMETOOLONG kENAMETOOLONG
+#define ENOLCK kENOLCK
+#define ENOSYS kENOSYS
+#define ENOTEMPTY kENOTEMPTY
+#define ELOOP kELOOP
+#define ENOMSG kENOMSG
+#define ENODATA kENODATA
+#define ETIME kETIME
+#define EBADMSG kEBADMSG
+#define EOVERFLOW kEOVERFLOW
+#define EILSEQ kEILSEQ
+#define ENOTSOCK kENOTSOCK
+#define EDESTADDRREQ kEDESTADDRREQ
+#define EMSGSIZE kEMSGSIZE
+#define EPROTOTYPE kEPROTOTYPE
+#define ENOPROTOOPT kENOPROTOOPT
+#define EPROTONOSUPPORT kEPROTONOSUPPORT
+#define ESOCKTNOSUPPORT kESOCKTNOSUPPORT
+#define EOPNOTSUPP kEOPNOTSUPP
+#define EPFNOSUPPORT kEPFNOSUPPORT
+#define EAFNOSUPPORT kEAFNOSUPPORT
+#define EADDRINUSE kEADDRINUSE
+#define EADDRNOTAVAIL kEADDRNOTAVAIL
+#define ENETDOWN kENETDOWN
+#define ENETUNREACH kENETUNREACH
+#define ENETRESET kENETRESET
+#define ECONNABORTED kECONNABORTED
+#define ECONNRESET kECONNRESET
+#define ENOBUFS kENOBUFS
+#define EISCONN kEISCONN
+#define ENOTCONN kENOTCONN
+#define ESHUTDOWN kESHUTDOWN
+#define ETOOMANYREFS kETOOMANYREFS
+#define ETIMEDOUT kETIMEDOUT
+#define ECONNREFUSED kECONNREFUSED
+#define EHOSTDOWN kEHOSTDOWN
+#define EHOSTUNREACH kEHOSTUNREACH
+#define EALREADY kEALREADY
+#define EINPROGRESS kEINPROGRESS
+#define ESTALE kESTALE
+#define ECANCELED kECANCELED
+#define ENOTSUP kENOTSUP
+#define EDEADLOCK kEDEADLOCK
+#define EDQUOT kEDQUOT
+#define EOWNERDEAD kEOWNERDEAD
+#define ENOTRECOVERABLE kENOTRECOVERABLE
+
 #endif
 
 inline constexpr int ProtNone = 0;
@@ -610,8 +792,83 @@ inline long WriteFd(int fd, const void* data, Size size) noexcept {
 inline long ReadFd(int, void*, Size) noexcept { return -ftl::sys::ENOSYS; }
 inline long CloseFd(int) noexcept { return -ftl::sys::ENOSYS; }
 inline long OpenAt(int, const char*, int, int = 0) noexcept { return -ftl::sys::ENOSYS; }
-inline long ClockGettimeRaw(int, Timespec*) noexcept { return -ftl::sys::ENOSYS; }
-inline long NanosleepRaw(const Timespec*, Timespec*) noexcept { return -ftl::sys::ENOSYS; }
+inline long ClockGettimeRaw(int clockId, Timespec* timestamp) noexcept {
+    if (timestamp == nullptr) {
+        return -ftl::sys::EINVAL;
+    }
+    if (clockId == ClockMonotonic || clockId == ClockBootTime) {
+        LARGE_INTEGER frequency{};
+        LARGE_INTEGER counter{};
+        if (::QueryPerformanceFrequency(&frequency) == 0 ||
+            frequency.QuadPart <= 0 ||
+            ::QueryPerformanceCounter(&counter) == 0) {
+            return -ftl::sys::EIO;
+        }
+        const Uint64 freq = static_cast<Uint64>(frequency.QuadPart);
+        const Uint64 ticks = static_cast<Uint64>(counter.QuadPart);
+        const Uint64 seconds = ticks / freq;
+        const Uint64 remainder = ticks % freq;
+        timestamp->Seconds = static_cast<Int64>(seconds);
+        timestamp->Nanoseconds = static_cast<Int64>(
+            (remainder * 1000000000ull) / freq);
+        return 0;
+    }
+    if (clockId == ClockRealtime) {
+        FILETIME fileTime{};
+        ::GetSystemTimeAsFileTime(&fileTime);
+        ULARGE_INTEGER value{};
+        value.LowPart = fileTime.dwLowDateTime;
+        value.HighPart = fileTime.dwHighDateTime;
+        constexpr Uint64 kWindowsEpochDelta = 116444736000000000ull;
+        if (value.QuadPart < kWindowsEpochDelta) {
+            timestamp->Seconds = 0;
+            timestamp->Nanoseconds = 0;
+            return 0;
+        }
+        const Uint64 hundredNanoseconds = value.QuadPart - kWindowsEpochDelta;
+        timestamp->Seconds =
+            static_cast<Int64>(hundredNanoseconds / 10000000ull);
+        timestamp->Nanoseconds =
+            static_cast<Int64>((hundredNanoseconds % 10000000ull) * 100ull);
+        return 0;
+    }
+    return -ftl::sys::EINVAL;
+}
+inline long NanosleepRaw(const Timespec* request,
+                         Timespec* remaining = nullptr) noexcept {
+    if (remaining != nullptr) {
+        remaining->Seconds = 0;
+        remaining->Nanoseconds = 0;
+    }
+    if (request == nullptr) {
+        return -ftl::sys::EINVAL;
+    }
+    if (request->Seconds < 0 || request->Nanoseconds < 0 ||
+        request->Nanoseconds >= 1000000000) {
+        return -ftl::sys::EINVAL;
+    }
+    const Uint64 seconds = static_cast<Uint64>(request->Seconds);
+    const Uint64 nanos = static_cast<Uint64>(request->Nanoseconds);
+    constexpr Uint64 kMaxU64 = ~static_cast<Uint64>(0);
+    Uint64 totalNs = kMaxU64;
+    if (seconds <= (kMaxU64 - nanos) / 1000000000ull) {
+        totalNs = seconds * 1000000000ull + nanos;
+    }
+    Uint64 milliseconds = totalNs / 1000000ull;
+    if (totalNs % 1000000ull != 0u) {
+        ++milliseconds;
+    }
+    // Sleep(INFINITE) blocks forever; cap each chunk at INFINITE - 1.
+    constexpr Uint64 kMaxSleepMs = 0xFFFFFFFEull;
+    while (milliseconds > 0) {
+        const DWORD chunk = milliseconds > kMaxSleepMs
+                                ? static_cast<DWORD>(kMaxSleepMs)
+                                : static_cast<DWORD>(milliseconds);
+        ::Sleep(chunk);
+        milliseconds -= static_cast<Uint64>(chunk);
+    }
+    return 0;
+}
 inline long SchedYieldRaw() noexcept { SwitchToThread(); return 0; }
 inline long GetpidRaw() noexcept { return static_cast<long>(GetCurrentProcessId()); }
 inline long GettidRaw() noexcept { return static_cast<long>(GetCurrentThreadId()); }
@@ -705,8 +962,8 @@ inline bool IsTtyFd(int fd) noexcept {
     return IoctlRaw(fd, 0x5401ul, termiosBuffer) == 0;
 }
 #else
-extern "C" long read(int, void*, __SIZE_TYPE__) noexcept;
-extern "C" long write(int, const void*, __SIZE_TYPE__) noexcept;
+extern "C" long read(int, void*, Size) noexcept;
+extern "C" long write(int, const void*, Size) noexcept;
 extern "C" int close(int) noexcept;
 extern "C" void _exit(int) noexcept;
 extern "C" int openat(int, const char*, int, ...) noexcept;
@@ -871,12 +1128,10 @@ inline const char* Getenv(const char* name) noexcept {
 #endif
 
 [[noreturn]] inline void AbortProcess() noexcept {
-#if defined(__GNUC__) || defined(__clang__)
 #if defined(_MSC_VER)
     __fastfail(1);
-#else
+#elif defined(__GNUC__) || defined(__clang__)
     __builtin_trap();
-#endif
 #else
     for (;;) {
     }
@@ -904,7 +1159,91 @@ inline const char* Getenv(const char* name) noexcept {
 
 } // namespace ftl::sys
 
-#if defined(_WIN32)
+#if !defined(_WIN32)
+// Global aliases for the redirected POSIX errno macros.
+using ::ftl::sys::kEPERM;
+using ::ftl::sys::kENOENT;
+using ::ftl::sys::kESRCH;
+using ::ftl::sys::kEINTR;
+using ::ftl::sys::kEIO;
+using ::ftl::sys::kENXIO;
+using ::ftl::sys::kE2BIG;
+using ::ftl::sys::kENOEXEC;
+using ::ftl::sys::kEBADF;
+using ::ftl::sys::kECHILD;
+using ::ftl::sys::kEAGAIN;
+using ::ftl::sys::kEWOULDBLOCK;
+using ::ftl::sys::kENOMEM;
+using ::ftl::sys::kEACCES;
+using ::ftl::sys::kEFAULT;
+using ::ftl::sys::kEBUSY;
+using ::ftl::sys::kEEXIST;
+using ::ftl::sys::kEXDEV;
+using ::ftl::sys::kENODEV;
+using ::ftl::sys::kENOTDIR;
+using ::ftl::sys::kEISDIR;
+using ::ftl::sys::kEINVAL;
+using ::ftl::sys::kENFILE;
+using ::ftl::sys::kEMFILE;
+using ::ftl::sys::kENOTTY;
+using ::ftl::sys::kETXTBSY;
+using ::ftl::sys::kEFBIG;
+using ::ftl::sys::kENOSPC;
+using ::ftl::sys::kESPIPE;
+using ::ftl::sys::kEROFS;
+using ::ftl::sys::kEMLINK;
+using ::ftl::sys::kEPIPE;
+using ::ftl::sys::kEDOM;
+using ::ftl::sys::kERANGE;
+using ::ftl::sys::kEDEADLK;
+using ::ftl::sys::kENAMETOOLONG;
+using ::ftl::sys::kENOLCK;
+using ::ftl::sys::kENOSYS;
+using ::ftl::sys::kENOTEMPTY;
+using ::ftl::sys::kELOOP;
+using ::ftl::sys::kENOMSG;
+using ::ftl::sys::kENODATA;
+using ::ftl::sys::kETIME;
+using ::ftl::sys::kEBADMSG;
+using ::ftl::sys::kEOVERFLOW;
+using ::ftl::sys::kEILSEQ;
+using ::ftl::sys::kENOTSOCK;
+using ::ftl::sys::kEDESTADDRREQ;
+using ::ftl::sys::kEMSGSIZE;
+using ::ftl::sys::kEPROTOTYPE;
+using ::ftl::sys::kENOPROTOOPT;
+using ::ftl::sys::kEPROTONOSUPPORT;
+using ::ftl::sys::kESOCKTNOSUPPORT;
+using ::ftl::sys::kEOPNOTSUPP;
+using ::ftl::sys::kEPFNOSUPPORT;
+using ::ftl::sys::kEAFNOSUPPORT;
+using ::ftl::sys::kEADDRINUSE;
+using ::ftl::sys::kEADDRNOTAVAIL;
+using ::ftl::sys::kENETDOWN;
+using ::ftl::sys::kENETUNREACH;
+using ::ftl::sys::kENETRESET;
+using ::ftl::sys::kECONNABORTED;
+using ::ftl::sys::kECONNRESET;
+using ::ftl::sys::kENOBUFS;
+using ::ftl::sys::kEISCONN;
+using ::ftl::sys::kENOTCONN;
+using ::ftl::sys::kESHUTDOWN;
+using ::ftl::sys::kETOOMANYREFS;
+using ::ftl::sys::kETIMEDOUT;
+using ::ftl::sys::kECONNREFUSED;
+using ::ftl::sys::kEHOSTDOWN;
+using ::ftl::sys::kEHOSTUNREACH;
+using ::ftl::sys::kEALREADY;
+using ::ftl::sys::kEINPROGRESS;
+using ::ftl::sys::kESTALE;
+using ::ftl::sys::kECANCELED;
+using ::ftl::sys::kENOTSUP;
+using ::ftl::sys::kEDEADLOCK;
+using ::ftl::sys::kEDQUOT;
+using ::ftl::sys::kEOWNERDEAD;
+using ::ftl::sys::kENOTRECOVERABLE;
+
+#elif defined(_WIN32)
 // Global aliases for the redirected errno macros: bare E* expands to kE*
 // inside the ftl::sys namespace and at these global aliases outside it. The
 // #undef/#define redirection itself sits right after the constant declarations.

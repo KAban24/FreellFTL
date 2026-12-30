@@ -18,6 +18,15 @@
 
 #else
 
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN 1
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX 1
+#endif
+#ifndef _WIN32_WINNT
+#  define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
@@ -25,6 +34,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cstddef>
 #include <thread>
@@ -224,12 +234,12 @@ public:
         thread_ = std::thread();
     }
 
-private:
     template <typename Function>
     void Start(Function function) {
         thread_ = std::thread(function);
     }
 
+private:
     std::thread thread_;
 };
 
@@ -239,10 +249,8 @@ inline int pthread_create(pthread_t* out, void*,
     return 0;
 }
 
-inline int pthread_join(pthread_t* handle, void*) noexcept {
-    if (handle != nullptr) {
-        handle->Join();
-    }
+inline int pthread_join(pthread_t& handle, void*) noexcept {
+    handle.Join();
     return 0;
 }
 

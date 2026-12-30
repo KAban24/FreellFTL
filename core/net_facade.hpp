@@ -1657,9 +1657,10 @@ private:
 #if defined(SO_REUSEPORT)
             if (reusePort_) {
                 const int one = 1;
-                (void)::setsockopt(listener.Native(), SOL_SOCKET,
-                                   SO_REUSEPORT, &one,
-                                   static_cast<socklen_t>(sizeof(one)));
+                (void)::setsockopt(
+                    listener.Native(), SOL_SOCKET, SO_REUSEPORT,
+                    reinterpret_cast<const char*>(&one),
+                    static_cast<SocketLength>(sizeof(one)));
             }
 #endif
             result = listener.Bind(bindAddress);
@@ -1694,9 +1695,10 @@ private:
 #if defined(SO_REUSEPORT)
             if (reusePort_) {
                 const int one = 1;
-                (void)::setsockopt(udp.Native(), SOL_SOCKET, SO_REUSEPORT,
-                                   &one,
-                                   static_cast<socklen_t>(sizeof(one)));
+                (void)::setsockopt(
+                    udp.Native(), SOL_SOCKET, SO_REUSEPORT,
+                    reinterpret_cast<const char*>(&one),
+                    static_cast<SocketLength>(sizeof(one)));
             }
 #endif
             result = udp.Bind(bindAddress);
@@ -2099,8 +2101,8 @@ private:
                     return false;
                 }
                 int socketError = 0;
-                socklen_t errorSize =
-                    static_cast<socklen_t>(sizeof(socketError));
+                SocketLength errorSize =
+                    static_cast<SocketLength>(sizeof(socketError));
                 if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError,
                                  &errorSize) != 0 ||
                     socketError != 0) {
