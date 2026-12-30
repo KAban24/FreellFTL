@@ -644,7 +644,7 @@ Final tree checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
 - **Crypto:** `CryptoVectorTest` 172,304 checks; `CryptoTest` 13,035; `CryptoAdvancedTest` 5,032; `python3 Tests/crypto_reference_check.py` passes; forced-software-AES and scalar fallback builds pass.
 - **Examples/site smoke:** `QuickStart`, `MiniGame --smoke`, `LocalhostDemo --smoke`, `HighloadTest`, `ReactorTest`, `LayerAdviceTest` and site server routes (`/`, `/docs.html`, `/benchmarks.html`, `/lab.html`, `/api/health`, `/api/benchmarks`, `/api/roadmap`) — pass (site smoke rerun for this tree).
 - **Adversarial reviews:** independent SF, benchmark, bridge/platform and crypto/container review rounds were run; findings were fixed with regressions and rechecked until clean (see `FOR_LLM.md` fairness notes and `STRESS_REPORT.md` section 10).
-- **Kernel demo:** `Examples/kernel/ftl_kernel_demo.cpp` builds against host kernel headers (`vermagic=7.3.4-300.fc45.x86_64`, `license=GPL`); `insmod` not run (no root).
+- **Kernel demos:** `ftl_kernel_demo.ko` (minimal FTL entry/algorithm smoke test) and `ftl_kernel_server.ko` (driver-level KV server backend on root-only `/dev/ftl_server` mode `0600`: 4 kthread workers, FTL `hashMap`/`string`/`vector`/`ringBuffer`/`deque`/`Sort`/`Atomic`, FTL `freeListAllocator` custom core allocator over a kernel `vmalloc` arena, kernel mutex bridge, `copy_from_user`/`copy_to_user`, internal container + 32-request concurrent self-test, OOM-safe bounded replies, interruptible/non-blocking I/O, zero-arena-leak shutdown) build against host kernel headers (`vermagic=7.3.4-300.fc45.x86_64`, `license=GPL`, objtool/RETHUNK/IBT/SLS flags) and pass `make -C Examples/kernel qemu-test` in QEMU with `-smp 2` (load, self-test, PING/PUT/GET/KEYS/STATS/DEL protocol, burst PUT/GET/DEL concurrency, non-blocking EAGAIN, non-root EACCES, SIGKILL-interrupted blocking read, small-read EMSGSIZE preserving response, clean unload, no warnings/oopses or arena leak) without root or sudo.
 - **Valgrind:** previously run per-module on base/console/filesystem/math/algorithms/os/crypto paths with 0 errors/leaks (not part of this final run).
 
 CI workflows: `.github/workflows/ci.yml` (GCC/Clang Debug/Release, CTest, quickstart, no-STL audit, crypto reference/fallback builds, `FTL_SAFETY_COMPILE` memory+thread passes, `Tools/run_sf_matrix.sh` tier matrix and `Tools/run_simd_matrix.sh` SCALAR/SSE2/AVX2 × GCC/Clang level matrix) and `.github/workflows/pages.yml` (deploys static `site/` to GitHub Pages when Pages is enabled for the repository).
@@ -718,12 +718,20 @@ Examples:
 ./build-release/localhost_demo --smoke
 ```
 
-Linux kernel module demo:
+Linux kernel module demos:
 
 ```sh
 make -C /lib/modules/$(uname -r)/build M=$PWD/Examples/kernel modules
 modinfo Examples/kernel/ftl_kernel_demo.ko
+modinfo Examples/kernel/ftl_kernel_server.ko
+
+# Rootless load/self-test/unload + char-device protocol check in QEMU (KVM when available)
+make -C Examples/kernel qemu-test
 ```
+
+`ftl_kernel_server.ko` is a driver-level key-value server backend exposed through root-only misc char device `/dev/ftl_server` (mode `0600`): four kthread workers execute requests from FTL ring-buffer queues; the store uses FTL `hashMap`/`string`, `KEYS` uses `vector` + `Sort`, `STATS` uses FTL `Atomic` counters, and every core-container allocation goes through the FTL `freeListAllocator` (8 MiB `vmalloc` arena, custom `FTL_CORE_CUSTOM_ALLOC` hooks) protected by kernel mutexes from the C bridge. Module init also exercises FTL `bumpAllocator`, `poolAllocator`, local `freeListAllocator`, vector/hashMap/ringBuffer/deque, then starts workers and runs a 32-request concurrent PUT/GET/DEL self-test. Protocol: one `<id> <CMD> ...` line per write (`PING`, `PUT key value`, `GET key`, `DEL key`, `KEYS`, `STATS`), one `<id> OK ...`/`<id> ERR ...` response per read; requests may complete out of order; responses are bounded to 512 bytes and never partially reported as `OK` on allocation failure. Blocking I/O uses interruptible waits and returns `ERESTARTSYS` on pending signals; `O_NONBLOCK` returns `EAGAIN`; a read buffer smaller than the queued response returns `EMSGSIZE` without consuming the response. Module exit stops workers, unregisters the device, destroys containers and verifies `arena_used=0`. The current demo exposes one global backend/session shared by all openers (single-client assumption; per-open sessions are not implemented).
+
+`qemu-test` boots the current kernel image with a minimal freestanding init and `-smp 2`, loads/unloads `ftl_kernel_demo.ko`, then loads `ftl_kernel_server.ko`, mounts devtmpfs, exercises the full protocol and 32-request PUT/GET/DEL bursts over `/dev/ftl_server`, checks non-blocking `EAGAIN`, non-root open denial, `SIGKILL` interruption of a blocked read (with pipe handshake proving the child reached `read`), small-buffer `EMSGSIZE` response preservation and `KEYS` truncation (`...` indicator, <=512 bytes), unloads it, and fails if the kernel log contains a warning, BUG, oops, panic, fail marker, arena leak or return-thunk warning. No root/sudo is required; direct `insmod` on the live host is optional and still needs root. GCC and Clang C++ builds are supported (`CXX=clang++ make -C Examples/kernel qemu-test`).
 
 CMake targets: **`ftl_core`** (pure release core, no SF defines/sources) and **`ftl`** (SF layer + `ftl_core`). CMake options: `SF_SAFETY_LEVEL` (`AUTO` default, or `LIGHT`/`MEDIUM`/`HARD`; emits `SF_SAFETY_LEVEL=SF_SAFETY_LEVEL_<tier>` for SF targets), `FTL_SAFETY_COMPILE` (compile-time safety profile + two nested ASan/UBSan and TSan test passes), `FTL_ENABLE_SANITIZERS`, `FTL_OPTIMIZE_FOR_SIZE` (`-Os`/`-Oz` + LTO), `FTL_SIMD_LEVEL` (`AVX2` default = 256-bit runtime-dispatched AVX2 max, `SSE2` = disable AVX2 kernels, `SCALAR` = no explicit SIMD; AVX-512 is rejected/never emitted), `FTL_BUILD_TESTS`, `FTL_BUILD_EXAMPLES`, `FTL_BUILD_BENCHMARKS`.
 

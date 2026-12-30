@@ -19,7 +19,8 @@
 //                             or define FTL_ENTRY_KERNEL_USE_KERNEL_HEADERS to
 //                             include it here), they are used; otherwise a
 //                             standalone C++ fallback emits extern "C"
-//                             init_module/cleanup_module wrappers.
+//                             init_module/cleanup_module wrappers with
+//                             .init.data/.exit.data addressable slots.
 //   FTL_ENTRY_RTOS:           void task entry (name/params configurable via
 //                             FTL_ENTRY_RTOS_TASK_NAME / _TASK_PARAMS /
 //                             _TASK_ATTR). FTL_DEFINE_RTOS_MAIN(taskName)
@@ -131,8 +132,20 @@
         }
 #  else
 #    define FTL_ENTRY_DETAIL_KERNEL_REGISTER(initFn, exitFn)                   \
-        extern "C" int init_module(void) { return initFn(); }                  \
-        extern "C" void cleanup_module(void) { exitFn(); }
+        extern "C" {                                                           \
+            int init_module(void) { return initFn(); }                         \
+            void cleanup_module(void) { exitFn(); }                            \
+            /* Match module_init/module_exit: keep both entry symbols          \
+               referenced from .init.data/.exit.data for objtool. */           \
+            static void* FTL_ENTRY_DETAIL_USED                                 \
+                __attribute__((section(".init.data"), aligned(8)))             \
+                ftlEntryKernelInitAddressable = reinterpret_cast<void*>(       \
+                    reinterpret_cast<__UINTPTR_TYPE__>(&init_module));         \
+            static void* FTL_ENTRY_DETAIL_USED                                 \
+                __attribute__((section(".exit.data"), aligned(8)))             \
+                ftlEntryKernelExitAddressable = reinterpret_cast<void*>(       \
+                    reinterpret_cast<__UINTPTR_TYPE__>(&cleanup_module));      \
+        }
 #  endif
 #endif
 

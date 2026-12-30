@@ -423,8 +423,20 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
   do not mix with ASan.
 - Site smoke: `./build-release/site_server --root site --port 8080 --workers 4`
   (all pages 200, APIs, ETag 304, traversal 403, 404, slowloris timeout).
-- Kernel demo: `make -C /lib/modules/$(uname -r)/build M=$PWD/Examples/kernel modules`
-  (compile/modinfo verified; no insmod without root).
+- Kernel demos: `make -C /lib/modules/$(uname -r)/build M=$PWD/Examples/kernel modules`
+  builds `ftl_kernel_demo.ko` (entry/algorithms smoke) and `ftl_kernel_server.ko`
+  (root-only mode `0600` misc char device `/dev/ftl_server` KV backend: 4 kthreads,
+  FTL `hashMap`/`string`/`vector`/`ringBuffer`/`deque`/`Sort`/`Atomic`,
+  `FTL_CORE_CUSTOM_ALLOC` via FTL `freeListAllocator` over a `vmalloc` arena,
+  kernel mutex/copy_to_user/copy_from_user bridge, interruptible + `O_NONBLOCK`
+  I/O, bounded OOM-safe replies, in-kernel container + concurrent PUT/GET/DEL
+  self-test, `PING/PUT/GET/DEL/KEYS/STATS` line protocol; one global session).
+  `make -C Examples/kernel qemu-test` (or `sh Tools/test_kernel_qemu.sh`) boots the
+  host kernel in QEMU (KVM when available, `-smp 2`) with a freestanding init,
+  loads/unloads both modules, exercises `/dev/ftl_server` protocol + 32-request
+  concurrent bursts, non-blocking `EAGAIN`, non-root open denial, `SIGKILL`-interrupted
+  blocking read and small-read `EMSGSIZE`, requires `arena_used=0`, and rejects
+  kernel warnings/oopses (no root/sudo required; GCC and Clang via `CXX=clang++`).
 
 
 ## STL bridge, extreme benchmarks and portability probes (2026-12-21)
@@ -567,4 +579,5 @@ cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DFTL_SIMD_LEVEL=SCALAR
   compile-verified only (MinGW-w64 cross-build with GCC and Clang 23, zero errors/warnings; runtime
   tests Linux-only); MSVC is guarded and statically analyzed but not built.
 - Do not claim verified: macOS/BSD kqueue, Emscripten, lwIP, 32-bit,
-  io_uring→epoll fallback branch, kernel `insmod`, external crypto audit.
+  io_uring→epoll fallback branch, live-host `sudo insmod` (QEMU module
+  load/self-test/unload is verified), external crypto audit.
