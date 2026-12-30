@@ -795,7 +795,7 @@ void TestDirectSendPhaseTimer() {
     reply = 0;
     CHECK(stream.RecvExact(&reply, 1, 2000).Ok());
     CHECK(reply == 'b');
-    CHECK(context.replies.load() >= 2);
+    CHECK(WaitUntil([&] { return context.replies.load() >= 2; }, 2000));
     (void)stream.Close();
     CHECK(server.Stop() == ReactorError::None);
     std::printf("[ OK ] direct-send phase timer reset\n");
