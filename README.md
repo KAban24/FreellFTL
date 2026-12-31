@@ -1,16 +1,16 @@
-# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.2)
+# FreellFTL — Free Low-Level Freestanding Template Library (v0.6.3-beta)
 
 [![CI](https://github.com/KAban24/FreellFTL/actions/workflows/ci.yml/badge.svg)](https://github.com/KAban24/FreellFTL/actions/workflows/ci.yml)
 [![Docs — GitHub Pages](https://img.shields.io/badge/docs-GitHub%20Pages-9ccc65?style=flat-square)](https://kaban24.github.io/FreellFTL/)
 [![License — Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square)](#)
-[![Beta](https://img.shields.io/badge/status-beta%20v0.6.2--beta-orange?style=flat-square)](#status-and-limitations)
+[![Beta](https://img.shields.io/badge/status-beta%20v0.6.3--beta-orange?style=flat-square)](#status-and-limitations)
 
-**Documentation: [kaban24.github.io/FreellFTL](https://kaban24.github.io/FreellFTL/)** — 92-page bilingual EN/RU manual (API, benchmarks, 3D lab, roadmap, community, Telegram DM [@kaban2402](https://t.me/kaban2402)).
+**Documentation: [kaban24.github.io/FreellFTL](https://kaban24.github.io/FreellFTL/)** — 100-page bilingual EN/RU manual (API, benchmarks, 3D lab, roadmap, community, Telegram DM [@kaban2402](https://t.me/kaban2402)).
 
 **C++20 low-level runtime, safety framework, highload networking and engine tooling — without STL, CRT, exceptions, RTTI or virtual dispatch in library and application code.**
 
-`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.2-beta** · Linux x86-64 usermode verified · Windows x86-64 (MinGW-w64) compile-verified + Wine 11.23 compatibility probe (not native Windows)
+`C++20` · `-fno-exceptions -fno-rtti` · header-first · `Apache-2.0` · **v0.6.3-beta** · Linux x86-64 usermode verified · Windows x86-64 (MinGW-w64) compile-verified + Wine 11.23 compatibility probe (not native Windows)
 
 FTL is a self-contained C++20 library for systems, network services, real-time/embedded and engine-adjacent code. It has **two release paths**:
 
@@ -19,7 +19,7 @@ FTL is a self-contained C++20 library for systems, network services, real-time/e
 
 Naming convention for FTL releases: first word lowercase, subsequent words camelCase — `ftl::vector`, `ftl::string`, `ftl::deque`, `ftl::list`, `ftl::hashMap`, `ftl::ringBuffer`, `ftl::uniquePtr`/`sharedPtr`, plus fluent objects such as `ftl::random<T>`, `ftl::mt::pool`, `ftl::mt::slice`, `ftl::net::PacketBuilder` and `server.set`. SF checked aliases `ftl::sf::vector`, `ftl::sf::string`, `ftl::sf::hashMap` exist alongside legacy PascalCase names.
 
-**Contents:** [Priorities](#engineering-priorities) · [Highlights](#highlights) · [Quick start](#quick-start) · [OOP fluent primitives](#oop-fluent-primitives) · [Safety model](#safety-model) · [Highload networking](#highload-networking) · [Cryptography](#cryptography) · [Benchmarks](#benchmarks-fresh-final-run-one-noisy-host) · [Projects, STL comparison and stress test](#projects-stl-comparison-and-stress-test) · [Verification](#verification-v020-beta) · [Repository layout](#repository-layout) · [Build and test](#build-and-test) · [Status and limitations](#status-and-limitations) · [License](#license)
+**Contents:** [Priorities](#engineering-priorities) · [Highlights](#highlights) · [Quick start](#quick-start) · [OOP fluent primitives](#oop-fluent-primitives) · [Safety model](#safety-model) · [Highload networking](#highload-networking) · [Protocol layer](#protocol-layer-integrated-in-v063-beta) · [Cryptography](#cryptography) · [Benchmarks](#benchmarks-fresh-final-run-one-noisy-host) · [Projects, STL comparison and stress test](#projects-stl-comparison-and-stress-test) · [Verification](#verification-v063-beta-final-tree-2026-12-31) · [Repository layout](#repository-layout) · [Build and test](#build-and-test) · [Status and limitations](#status-and-limitations) · [License](#license)
 
 ## Engineering priorities
 
@@ -38,6 +38,7 @@ Naming convention for FTL releases: first word lowercase, subsequent words camel
 - **Three named safety tiers + automatic build-config behavior.** `SF_SAFETY_LEVEL_LIGHT`, `SF_SAFETY_LEVEL_MEDIUM` (default), `SF_SAFETY_LEVEL_HARD`. Debug builds stop at the fault with a bilingual diagnostic and `ftl::Trap()`; Release builds stay alive with soft containment (log EN/RU, `false`, thread-local out-of-bounds sink, ignored double-free).
 - **Contract engine (`contract.hpp`).** `FTL_CONTRACT`, precondition/postcondition/invariant/bounds/null/overflow/alignment/range/no-overlap/finite/thread-owner/canary/liveness macros, `FTL_CHECKED_INDEX`, hooks and rate filter, bilingual format `file:line:col: error: [FTL-CONT-XX] EN: ... | RU: ... | expr: ... | FIX: ...`.
 - **Highload/Reactors:** core reactor/highload HTTP keep-alive on one noisy host: separate-process BenchNetScale reaches **2.96M RPS** (epoll) / **3.23M RPS** (io_uring) at 2 workers, 4 client threads, 128 connections, pipeline 8 vs Boost.Asio 2.52M (1.17× / 1.28×), and is at noisy parity at 4/8/16 workers (up to ~21.0M RPS at 16w/8ct/512c/p32). The 1.5× over Asio target was not reached; max measured edge is ~1.28× at 2w/p8 io_uring. Historical 2026-12-30 same-process ReactorBench reached ~0.95M RPS C1K and ~0.73M RPS C10K with 8 workers. See tables and caveats.
+- **Protocol layer (integrated in v0.6.3-beta, experimental).** `protocol/` stack with lowercase-first APIs: `httpServer`/`httpClient` (HTTP/1.1, static ETag/304, SSE, keep-alive/pipelining, redirect safety, DNS), `httpsServer`/TLS 1.3 (X25519/Ed25519/X.509), `http2Server`/HPACK (h2c and h2 over TLS ALPN), `http3Server`/QUIC v1/QPACK, `wsServer`/`wssServer`/`wssClient`, `redisClient` (RESP2/RESP3) and `mqttClient` (MQTT 3.1.1); legacy PascalCase aliases remain. TLS chain validation enforces BasicConstraints CA/pathLen, KeyUsage and ExtendedKeyUsage, validity/hostname/SAN; HTTP/2 static buffers are bounded; QUIC/HTTP3 has a hardened single event loop. POSIX-only tests (`FTL_BUILD_PROTOCOL_TESTS=ON` default) with curl/OpenSSL/Node interop and RFC vectors; MinGW runtime for new protocol modules unverified. Experimental/unaudited with documented limits (TLS 1.3 Ed25519/X25519 only; no RSA/ECDSA/TLS 1.2/PSK/OCSP/CRL/HRR; no HTTP/2 push/client or streaming response; no HTTP/3 client; Redis/MQTT TLS gaps; no protocol throughput claims).
 - **Complete math/parallel layer.** Core OOP concurrency: `ftl::mt::pool`, `ftl::mt::slice`, `ThreadPool` + free `parallelFor`/`parallelReduce`, lock-free atomic `Counter`/`Flag`, `Channel<T>`, locked `mt::vector` with `edit`/`view` and `sort::basic`; plus SF `ParallelFor` Static/Dynamic/Guided, `ParallelReduce`, `TaskGroup`, `Pipeline<T>`, `ThreadLocal<T>`, `Scheduler`. Math: vectors/matrices/quaternions/dual quaternions, geometry, ray tests, PBR, noise, XPBD, explicit `scalar`/`avx2`/`Simd` dispatch (AVX2 max 256-bit, scalar tails).
 - **Verified cryptography (experimental status).** 172,304 checks against official RFC/NIST/official vectors for SHA-2/3/SHAKE, BLAKE2/3, HMAC/HKDF/PBKDF2, Argon2, ChaCha20/Poly1305/XChaCha20, AES-CTR/GCM/SIV, ASCON, SipHash, Threefish, Base64/hex; constant-time tag/secret comparison; optimization-resistant secure wipe. See [`CRYPTO_AUDIT.md`](CRYPTO_AUDIT.md) — **not externally audited, not production TLS**.
 - **Practical utilities.** `random.hpp` (`ftl::random<T>` typed fluent generator + low-level `ftl::rng::Random`, xoshiro256**, unbiased ranges, distributions, OS-seeded secrets/tokens/UUIDv4), `convert.hpp` (checked string ↔ int/float/bool/hex), `time.hpp` (`ftl::time::sleep::nano(100)`, hybrid sleep), `nt.hpp` raw native OS layer, `os/` abstraction, console, filesystem, mmap, Linux kernel module demo.
@@ -299,7 +300,7 @@ Release SF does not emit advisor hints; it keeps soft containment. Core release 
 
 ### Compile-time safety profile (`FTL_SAFETY_COMPILE`)
 
-Rust-like compile-time hardening switch: configure with `-DFTL_SAFETY_COMPILE=ON`. It forces `SF_SAFETY_LEVEL_HARD`, defines `FTL_SAFETY_COMPILE=1` for SF/core targets (config rejects non-HARD SF levels in this profile), and adds the `ftl_safety_compile` target (also part of `ALL`) that builds the project **twice** in nested build trees and runs 54 tests in each pass (55 in the default CTest tree; the no-CRT audit is excluded in sanitizer builds):
+Rust-like compile-time hardening switch: configure with `-DFTL_SAFETY_COMPILE=ON`. It forces `SF_SAFETY_LEVEL_HARD`, defines `FTL_SAFETY_COMPILE=1` for SF/core targets (config rejects non-HARD SF levels in this profile), and adds the `ftl_safety_compile` target (also part of `ALL`) that builds the project **twice** in nested build trees and runs **54 tests** in each pass (`FTL_BUILD_PROTOCOL_TESTS=OFF`; the no-CRT audit is excluded in sanitizer builds; the default Linux CTest tree has 69 tests = 55 base + 14 POSIX protocol tests):
 
 1. **memory pass** — Debug HARD + ASan+UBSan+LSan with `-fsanitize=address,undefined -fno-sanitize-recover=all`, leak detection, abort/halt on error;
 2. **threads pass** — Debug HARD + TSan with `-fsanitize=thread`, `halt_on_error=1:second_deadlock_stack=1`.
@@ -406,6 +407,217 @@ Historical record only (not the current scalable-network result): one noisy 24-t
 | C10K, all workers (best) | 10000/10000 | io_uring / 8 | 722,668 | 13,739 µs | 17,265 µs | 20,500 µs | 44.9 MB | 936% |
 
 C1K all-workers may include a loopback/client-side contribution; `poll`/`select` fallbacks are capacity-limited (`PollBackend<1024>`, `FD_SETSIZE`). See `Tests/HighloadTest.cpp`, `Tests/ReactorBench.cpp` and `Tests/Bench/BenchNetScale.cpp`.
+
+---
+
+## Protocol layer (integrated in v0.6.3-beta)
+
+`protocol/` is the integrated experimental protocol stack of **v0.6.3-beta** in `ftl::protocol` (HTTP types in `ftl::http`, HTTP/3 in `ftl::protocol::http3`, TLS/QUIC/QPACK/X.509 helpers in nested namespaces). It is verified by POSIX-only tests (`if(UNIX)`, CMake option `FTL_BUILD_PROTOCOL_TESTS=ON` by default) on Linux x86-64. Protocol TLS and services remain experimental and are not externally audited; the recorded performance benchmark tables in this file are historical v0.6.2 measurements and no protocol throughput claims are made. New protocol entities use lowercase-first camelCase naming; legacy PascalCase names remain aliases. Lowercase aliases also cover core concurrency and crypto: `ftl::mt::mutex`, `ftl::mt::lockGuard`, `ftl::mt::thread`, `ftl::atomic<T>`, `ftl::memoryOrder::relaxed`, `ftl::crypto::sha256`, `ftl::crypto::aes128Gcm`, and similar names.
+
+| Area | Headers | API and behavior | Current limits |
+|---|---|---|---|
+| HTTP/1.1 server | `protocol/http.hpp`, `http_types.hpp`, `http_message.hpp`, `http_router.hpp`, `http_parse.hpp`, `http_server.hpp`, `http_fs.hpp` | `httpServer` over core `HighloadServer`; `get/post/put/patch/del/delete_/head/options`, `route/group`, `{param}` and `*wildcard`, `use(middleware)`, `notFound/methodNotAllowed/errorHandler`, `staticDir` (POSIX `openat`/`O_NOFOLLOW` + `openBeneath` symlink containment, MIME, metadata ETag + bounded LRU cache, 304, HEAD, `maxStaticFileBytes=4 MiB` with 413 above); request `method/path/target/param/query/header/cookie/body/text/contentLength/keepAlive/remoteAddress/version`; response `status/header/json/text/html/bytes/redirect/noContent/file/fileAt/sseOpen/sseEvent/sseRetry`; keep-alive/pipelining, Expect 100-continue, HTTP/1.0, 431/413 limits, stats; `router()`/`tlsContext()` are const-only and `httpsServer::set.*` mutates under the lifecycle lock; configuration/routes freeze while running | Chunked request bodies return 501; `Range`/`Last-Modified` not implemented; SSE is finite and handler-scoped (no push after handler returns); ETag is metadata-based; POSIX static containment with Windows fallback |
+| HTTP client + DNS | `protocol/http_client.hpp`, `protocol/dns.hpp` | Synchronous `httpClient`/`httpsClient`: GET/POST/PUT/PATCH/DELETE/HEAD, URL parser, Content-Length/chunked responses, 1xx skip, keep-alive reuse, redirects 301/302/303/307/308 with same-origin checks and sensitive-header stripping, HTTPS-to-HTTP downgrade rejection (`insecureRedirect`), retry only for safe idempotent requests when zero bytes were sent, header/user-agent validation, timeouts/limits; HTTPS through `tlsClientStream` (CA/insecure/verifyPeer/verifyHost/tlsContext); `dnsResolver`/`dns` resolves A/AAAA/CNAME with compression-pointer safety, UDP + TCP fallback, retries, `/etc/resolv.conf` parsing (FTL fs), literal fast path, `resolve`/`resolveAll`, `set.server/timeout/retries/tcpFallback` | HTTPS without CA or insecure mode returns `notSupported`; no HTTP/2 client; TLS limited to Ed25519/X25519/TLS 1.3; DNS resolver instance is not thread-safe (one per thread) and has no EDNS |
+| TLS 1.3, HTTPS, X.509 | `protocol/tls.hpp`, `protocol/https.hpp`, `protocol/wss.hpp`, `protocol/x25519.hpp`, `protocol/ed25519.hpp`, `protocol/x509.hpp` | TLS 1.3 server and client (`tlsServerContext`/`tlsClientContext`, `tlsServerSession`/`tlsClientSession`, `tlsClientStream`), X25519, Ed25519/X.509 PEM/DER/chain, HKDF-SHA256, `TLS_AES_128_GCM_SHA256` and `TLS_CHACHA20_POLY1305_SHA256`, record layer/alerts/`close_notify` (data after close rejected via `readClosed`)/CCS ignore/fragmentation/ALPN/SNI/mTLS/KeyUpdate receive; chain validation checks BasicConstraints CA/pathLen, KeyUsage keyCertSign/digitalSignature, ExtendedKeyUsage serverAuth/clientAuth/any on leaf/intermediate/trust anchor, validity/hostname/SAN; `httpsServer` with routes/middleware/static and `set.alpn("h2","http/1.1")` (defaults to `h2` + `http/1.1`), `httpsClient = httpClient`; `wssServer = wsServer`, `wssClient`; `x509` parse/verify/validity/SAN/wildcard/IP/CN and PKCS#8 keys | Only TLS 1.3 with Ed25519/X25519/SHA-256 suites; no RSA, ECDSA, TLS 1.2, PSK/resumption tickets, OCSP, CRL or HelloRetryRequest; experimental and not externally audited |
+| WebSocket | `protocol/websocket.hpp`, `protocol/sha1.hpp` | `wsServer`/`wsConnection` over `HighloadServer`; strict RFC 6455 host validation/handshake (`wsComputeAccept`, `wsClientRequest` host/path/key/subprotocol); WSS enforces strict `101`/`Upgrade`/`Connection`/subprotocol and unmasked server frames; frame codec with masking, 7/16/64-bit lengths, fragmentation/continuation, ping/pong, close, UTF-8 and minimal-length validation, payload limits; `onOpen/onMessage/onClose/onPing/onPong`; lifecycle freeze and snapshots | WSS uses TLS hooks (`wss.hpp`); `send*` must be called from the worker callback/connection context; no extensions; subprotocol is a single configured name |
+| HTTP/2 + HPACK | `protocol/http2.hpp`, `protocol/hpack.hpp` | HTTP/2 h2c prior-knowledge `http2Server` over `HighloadServer`, h2 over TLS ALPN via `httpsServer` (`curl --http2`), and transport-agnostic `http2Session` feed/emit; HPACK static table (61), dynamic table, RFC 7541 Huffman/integer/string codecs, pseudo-header/uppercase/connection-specific validation and RFC C.1–C.6 vectors; frames/flags, SETTINGS/PING/CONTINUATION/DATA/WINDOW_UPDATE/RST_STREAM/GOAWAY, stream states, flow control, Content-Length validation/rewrite, header validation (internal HTAB allowed; CR/LF/CTL/edge whitespace rejected), lifecycle freeze/snapshot; static h2 responses buffered under `maxH2FileBytes=4 MiB`, `maxH2TotalBufferedBytes=16 MiB`, `maxH2ConcurrentLargeResponses=4`, `maxConcurrentStreams=16`, 413/429/503, lease held until send/reset, `keepAlive`/`keepAliveMaxRequests` via GOAWAY/RST REFUSED_STREAM/close | No server push; PRIORITY parsed without a scheduler; no incremental/streaming response-body API; h2 over TLS requires `httpsServer` ALPN while `http2Server` is h2c; no HTTP/2 client; `httpServer::stop()` hard-closes active h2/TLS connections (no graceful GOAWAY/close_notify drain because core closes sockets before `OnWorkerStop`) |
+| HTTP/3 + QUIC + QPACK | `protocol/quic_crypto.hpp`, `quic_tls.hpp`, `quic.hpp`, `qpack.hpp`, `http3.hpp` | QUIC v1 and HTTP/3 with TLS 1.3 in CRYPTO frames (X25519/Ed25519/X.509, ALPN `h3`), Initial/Handshake/1-RTT protection (AES-128-GCM/ChaCha20), header protection, varints/PNs, ACK/CRYPTO/STREAM/flow control/reorder/PTO/cwnd/retransmit, streams, SETTINGS/HEADERS/DATA; Initial >=1200 bytes and 3× anti-amplification; `onConnected`/STREAM callbacks only after ClientFinished/1-RTT; unique flow control; 256 streams (100 bidi + 100 uni advertised); HTTP/3 stream table 256 with unknown-uni cleanup; QPACK `decoderMaxCapacity`, base<=insertCount, post-base literals/delta base; control/QPACK stream uniqueness, SETTINGS-first validation, decoded `MAX_FIELD_SECTION_SIZE` and application error codes `0x1d` H3/QPACK; QPACK static/literal encoder and dynamic/basic decoder; `curl --http3-only` (ngtcp2/nghttp3) GET/POST/200 KB/parallel/ChaCha/QPACK | Single event loop (`workers > 1` rejected, `start()==false`); no Retry, 0-RTT, stateless reset, connection migration, key update, server push, datagrams, trailers or CONNECT; retransmission repeats the original datagram on PTO; no HTTP/3 client; same Ed25519/X25519/TLS limits |
+| Redis | `protocol/redis.hpp` | RESP2/RESP3 codec (fixed `parseDouble`) and blocking TCP `redisClient`: `connect/command/get/set/del/incr/hash/list/publish/subscribe/receivePush/pipeline` (`sendCommand` + `readReply`), limits, binary-safe values, auth/select, fake-server tests | No TLS, cluster, Sentinel or RESP3 streamed types |
+| MQTT | `protocol/mqtt.hpp` | MQTT 3.1.1 codec and blocking `mqttClient`: CONNECT/SUBSCRIBE/PUBLISH QoS 0/1/2, PUBACK/PUBREC/PUBREL/PUBCOMP, PING, DISCONNECT, will, auto-ACK, `poll`/`receive`, wildcards, UTF-8/topic validation, fake-broker tests | No MQTT 5, WebSocket transport or TLS; keep-alive is synchronous (`poll`/`receive` drive it) |
+Lowercase API examples (headers compile in v0.6.3-beta; PEM constants are caller-supplied):
+
+```cpp
+#include "protocol/http.hpp"
+
+using namespace ftl::protocol;
+namespace http = ftl::http;
+
+void hello(http::httpRequest&, http::httpResponse& response, void*) noexcept {
+    response.status(200).header("Content-Type", "text/plain").text("hello");
+}
+
+void serveHttp() {
+    httpServer server;
+    server.set.bind("127.0.0.1").port(0).workers(2).maxBodyBytes(1u << 20);
+    server.get("/hello", hello);
+    server.get("/items/{id}", [](http::httpRequest& request,
+                                 http::httpResponse& response, void*) noexcept {
+        const http::stringRef id = request.param("id");
+        response.text(id.data != nullptr ? id.data : "", id.length);
+    });
+    server.group("/api").get("/info", hello);
+    server.staticDir("/static", "site");
+    if (server.start()) {
+        const ftl::u16 port = server.port();
+        (void)port;
+        server.stop();
+    }
+}
+```
+
+```cpp
+#include "protocol/https.hpp"
+#include "protocol/http2.hpp"
+#include "protocol/http3.hpp"
+
+using namespace ftl::protocol;
+namespace http = ftl::http;
+
+void serveTlsAndHttp2(const char* certPem, const char* keyPem) {
+    httpsServer tls;
+    tls.set.bind("127.0.0.1", 0).workers(2).maxBody(1u << 20)
+        .cert(certPem).key(keyPem).alpn("h2", "http/1.1");
+    tls.get("/hello", hello);
+
+    http2Server h2c;
+    h2c.set.bind("127.0.0.1", 0).workers(2);
+    h2c.onRequest([](const http2Request& request, http2Response& response,
+                     void*) noexcept {
+        if (request.pathEquals("/hello")) {
+            response.status(200);
+            (void)response.header("content-type", "text/plain");
+            response.body("hello");
+        }
+    });
+
+    ftl::protocol::http3::http3Server h3;
+    h3.set.bind("127.0.0.1").port(0).cert(certPem).key(keyPem)
+        .alpn("h3").workers(1);
+    h3.onRequest([](const ftl::protocol::http3::http3Request&,
+                    ftl::protocol::http3::http3Response& response,
+                    void*) noexcept {
+        response.status(200).text("hello");
+    });
+    if (tls.start() && h2c.start() == ftl::net::ReactorError::None && h3.start()) {
+        const ftl::u16 h3Port = h3.boundPort();
+        (void)h3Port;
+    }
+    tls.stop();
+    h2c.stop();
+    h3.stop();
+}
+```
+
+```cpp
+#include "protocol/websocket.hpp"
+#include "protocol/wss.hpp"
+
+using namespace ftl::protocol;
+
+void onOpen(wsConnection& connection, void*) noexcept {
+    (void)connection.sendText("welcome");
+}
+
+void onMessage(wsConnection& connection, const wsMessage& message,
+               void*) noexcept {
+    if (message.isText()) {
+        (void)connection.sendText(message.payload);
+    } else if (message.isBinary()) {
+        (void)connection.sendBinary(message.payload);
+    }
+}
+
+void serveWebSocket(const char* certPem, const char* keyPem) {
+    wsServer ws;
+    ws.set.bind("127.0.0.1", 0).workers(2).path("/ws").subprotocol("chat");
+    ws.onOpen(onOpen).onMessage(onMessage);
+    wssServer wss;
+    wss.set.bind("127.0.0.1", 0).workers(2).path("/ws")
+        .certPem(certPem).keyPem(keyPem).alpn("http/1.1");
+    wss.onOpen(onOpen).onMessage(onMessage);
+    (void)ws.start();
+    (void)wss.start();
+    ws.stop();
+    wss.stop();
+}
+```
+
+```cpp
+#include "protocol/http_client.hpp"
+#include "protocol/dns.hpp"
+
+using namespace ftl::protocol;
+
+void fetch() {
+    dnsResolver resolver;
+    resolver.set.server("1.1.1.1").timeout(2000).retries(1)
+        .tcpFallback(true);
+
+    httpClient client;
+    client.set.context(resolver).timeout(5000).followRedirects(true)
+        .maxRedirects(4).userAgent("ftl-demo/1.0");
+    const httpClientResponse response = client.get("http://127.0.0.1:8080/hello");
+    if (response.ok()) {
+        const ftl::string& body = response.body();
+        (void)body;
+    }
+
+    httpsClient secure;
+    secure.set.caPem("-----BEGIN CERTIFICATE-----\n...").verifyHost(true);
+    const httpClientResponse tlsResponse = secure.get("https://localhost:8443/hello");
+    (void)tlsResponse;
+}
+```
+
+```cpp
+#include "protocol/tls.hpp"
+
+using namespace ftl::protocol;
+
+void tlsSession(const char* certPem, const char* keyPem) {
+    tlsServerContext context;
+    context.set.certPem(certPem).privateKeyPem(keyPem).alpn("http/1.1");
+    tlsServerSession session;
+    session.init(context);
+    ftl::vector<ftl::u8> encrypted;
+    ftl::vector<ftl::u8> input;
+    (void)session.feed(ftl::net::ByteSpan(input.data(), input.size()));
+    const bool ok = session.write(ftl::net::ByteSpan("hello", 5), encrypted);
+    (void)ok;
+
+    tlsClientContext clientContext;
+    clientContext.set.caPem(certPem).verifyHost(true);
+    tlsClientStream stream;
+    const bool connected = stream.connect("localhost", 8443, clientContext, 5000);
+    (void)connected;
+    stream.closeNow();
+}
+```
+
+```cpp
+#include "protocol/redis.hpp"
+#include "protocol/mqtt.hpp"
+
+using namespace ftl::protocol;
+
+void clients() {
+    redisClient redis;
+    redis.set.host("127.0.0.1").port(6379).timeout(2000);
+    if (redis.connect() == redisStatus::ok) {
+        const redisReply reply = redis.command("SET", "key", "value");
+        const redisReply value = redis.get("key");
+        (void)reply;
+        (void)value;
+        redis.close();
+    }
+
+    mqttClient mqtt;
+    mqtt.set.host("127.0.0.1").port(1883).clientId("ftl-demo")
+        .timeout(2000);
+    if (mqtt.connect() == mqttError::ok) {
+        (void)mqtt.subscribe("sensors/+/temp", mqttQos::atLeastOnce);
+        (void)mqtt.publish("sensors/room1/temp", "21.5",
+                           mqttQos::atLeastOnce);
+        mqttMessage message;
+        if (mqtt.receive(&message, 2000) == mqttError::ok) {
+            (void)message.topic;
+        }
+        (void)mqtt.disconnect();
+    }
+}
+```
+
+**Protocol verification (v0.6.3-beta):** POSIX test targets are registered under `if(UNIX)` when `FTL_BUILD_PROTOCOL_TESTS=ON` (default) and add 14 tests: `dns_test`, `http_client_test`, `http_server_test`, `websocket_test`, `tls_crypto_test`, `http2_test`, `tls_test`, `https_test`, `https2_test`, `wss_test`, `quic_test`, `http3_test`, `redis_test`, `mqtt_test` (sources `Tests/HttpServerTest.cpp`, `HttpClientTest.cpp`, `DnsTest.cpp`, `WebSocketTest.cpp`, `WssTest.cpp`, `TlsCryptoTest.cpp`, `TlsTest.cpp`, `HttpsTest.cpp`, `Https2Test.cpp`, `Http2Test.cpp`, `QuicTest.cpp`, `Http3Test.cpp`, `RedisTest.cpp`, `MqttTest.cpp`; plus `TlsTestPems.hpp`). Linux Release default CTest: **69 tests = 55 base + 14 protocol**. GCC 16.2.1 and Clang 23.1.6 Release build with 0 warnings and pass **69/69**; ASan+UBSan smoke covers the protocol tests; `audit_no_stl.sh`, `audit_core_no_sf.sh`, `audit_no_crt.sh` and freestanding syntax probes PASS. `FTL_SAFETY_COMPILE` nested memory/threads sanitizer passes run with `FTL_BUILD_PROTOCOL_TESTS=OFF` and **54 tests each** (`no_crt_audit` excluded in sanitizer builds); TSan full matrix has pre-existing core/network races documented honestly. Interop checks use `curl` HTTP/1.1, HTTP/2 h2c, HTTPS (Ed25519), HTTP/2 over TLS ALPN, `curl --http3-only` (ngtcp2/nghttp3), `openssl s_client`/`s_server`, and Node WebSocket/wss; RFC vectors include X25519/Ed25519, HPACK RFC 7541 C.1–C.6, and QUIC Initial derivation. MinGW runtime for the new protocol modules is unverified (POSIX-only tests); the base MinGW 55-test/build path is unchanged. Protocol TLS and services are experimental, not externally audited and not a production security boundary; no protocol throughput claims are made.
 
 ---
 
@@ -802,11 +1014,12 @@ Small-request loopback results are noisy parity: Asio leads by 1.05× at 4c/2w a
 Scalable separate-process HTTP keep-alive (`Tests/Bench/BenchNetScale.cpp` + `Tools/run_net_scale.sh`, 2026-12-31): see the table in the highload section above. Summary: 2w/4ct/128c/p8 epoll 2,957,301 vs Asio 2,522,912 RPS (1.17×), io_uring 3,231,995 RPS (1.28×); 4w parity (1,979,216 vs 1,986,624); 8w parity (889,420 vs 878,046); 16w/p32 parity (21,022,656 vs 20,828,757; io_uring 20,874,698). Target 1.5× over Asio not reached; max ~1.28× at 2w/p8 io_uring; 2.5–3.3M RPS target reached. Caveats: loopback, same host, busy client CPU ~230–560%, not a hardware limit; core async io_uring not mirrored in SF; Windows Select single-worker; IOCP experimental/unintegrated.
 ---
 
-## Verification (v0.6.2-beta final tree, 2026-12-31)
+## Verification (v0.6.3-beta final tree, 2026-12-31)
 
 Final checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
 
-- **Final verification (2026-12-31):** GCC Release **55/55**, Clang Release **55/55**; ASan+UBSan **12/12** smoke and TSan **12/12** smoke (`core_network`, `highload`, `net_facade`, `reactor`, `core_containers`, `safety`, `mt`, `string`, `math_core_geo`, `math`, `algorithms`, `parallel`); `audit_no_stl.sh`, `audit_core_no_sf.sh`, `audit_no_crt.sh` PASS; `Tools/platform_matrix.sh` PASS (including `wasm32-unknown-emscripten` and `wasm32-wasip1`); `crypto_reference_check.py` PASS; MinGW GCC/Clang full cross-build 0 warnings; Wine 11.23 compatibility: 13/13 key exe GCC and Clang `rc=0` with `math_test`/`math_core_geo_test` `rc=3` on Wine libm `sinAcc` tolerance (Linux native PASS) and `mt_bench` caveats described in the Wine section. Native Windows/MSVC runtime, macOS and BSD runtime remain unverified (compile/syntax/mock only).
+- **Final verification (v0.6.3-beta):** GCC 16.2.1 Release **69/69**, Clang 23.1.6 Release **69/69** (0 warnings; default Linux CTest = 55 base + 14 POSIX protocol tests with `FTL_BUILD_PROTOCOL_TESTS=ON`); GCC Debug **69/69**; GCC ASan+UBSan Debug **68/68** (`no_crt_audit` excluded); `audit_no_stl.sh`, `audit_core_no_sf.sh`, `audit_no_crt.sh` and freestanding probes PASS; `Tools/platform_matrix.sh` PASS (including `wasm32-unknown-emscripten` and `wasm32-wasip1`); `crypto_reference_check.py` PASS; MinGW GCC/Clang base cross-build 0 warnings. Recorded v0.6.2 baseline: GCC/Clang Release 55/55, ASan+UBSan 12/12 and TSan 12/12 smoke; Wine 11.23 compatibility: 13/13 key exe GCC and Clang `rc=0` with `math_test`/`math_core_geo_test` `rc=3` on Wine libm `sinAcc` tolerance (Linux native PASS) and `mt_bench` caveats described in the Wine section. TSan full matrix has pre-existing core/network races documented honestly. Native Windows CTest log follow-up (2026-12-31): fixed Win32 `RemoveDirectory` error mapping (`ERROR_DIR_NOT_EMPTY`) and `ProcessExists` `SYNCHRONIZE` access; Windows CTest now prepends the compiler and detected runtime DLL directories to test `PATH` for every test target (CMake >=3.22 via `ENVIRONMENT_MODIFICATION`, older CMake via `ENVIRONMENT`) so MinGW/Clang runtime DLLs resolve from non-toolchain shells; remaining silent failures in that log are consistent with missing toolchain runtime DLLs off `PATH` (missing-DLL loader exit produces empty output). Full native rerun pending; native Windows/MSVC, macOS and BSD runtime remain unverified (compile/syntax/mock only); MinGW runtime for the new protocol modules is unverified.
+- **Protocol tests (v0.6.3-beta):** 14 POSIX-only protocol targets under `if(UNIX)` with `FTL_BUILD_PROTOCOL_TESTS=ON` (default): `http_server_test`, `http_client_test`, `dns_test`, `websocket_test`, `wss_test`, `tls_crypto_test`, `tls_test`, `https_test`, `https2_test`, `http2_test`, `quic_test`, `http3_test`, `redis_test`, `mqtt_test`. Interop with `curl` (HTTP/1.1, HTTP/2 h2c/ALPN, HTTPS Ed25519, HTTP/3), OpenSSL and Node; RFC vectors X25519/Ed25519/HPACK/QUIC Initial; strict GCC/Clang, ASan+UBSan smoke, freestanding syntax and audits.
 - **Post-optimization notes:** 16 B `ftl::string` squeeze with no ABI/layout change; `hash_map` 64-bit fingerprint/fast small-string hash; convert decimal fast paths; memory AVX2 256 B backward copy; allocator/TLS fast path; vector copy-assign capacity reuse; algorithms stack-LSD radix for small integral `Sort`; AVX2 8-lane Perlin2D/Fbm2D batch + `DotBlocks`; parallel `minParallelCount` default 4096 with override and per-callsite `FTL-MT-06` dedup; Windows TLS/FLS UAF fixed in `mt.cpp`; platform errno tables for Linux/Android/Emscripten/WASI/Darwin/BSD/Windows; async io_uring completion path in core reactor/highload (not mirrored in SF readiness mirror); Windows `SelectBackend` functional under MinGW/Wine and experimental `core/reactor_iocp.hpp` not integrated.
 - **Historical v0.5.2-beta updates:** unified usermode/driver mode (`FTL_KERNEL_MODE`, `FTL_NO_TLS`, `FTL_CORE_CUSTOM_ALLOC` in `core/concurrency.hpp` and core headers); tick-domain sniper sleep (`1 us` p50 `42 ns` vs STL `52721 ns`, `1255×`), seqlock `FastNowNs` (`6.877 ns` vs `std::steady_clock::now()` `17.140 ns`, `2.49×`), scaled `HwClock::NowNs` (`7.073 ns`, `2.42×`), single-alloc `core/hash_map.hpp`, and SSE2 SSO `find(char)` cleanup in `core/string.hpp` (`1.023 vs 2.253 ns` GCC `2.203×`, `1.298 vs 2.481 ns` Clang `1.912×`); `core/network.hpp` highload fixes (`LifecycleLock_` around `Start`/`Stop`, `AcceptLoop` batch cap 256, atomic CAS `WorkerCounters::Sub`, 0B-overhead `BufferPool::ReleaseBlock` double-free guard, invalid IP in `ServerConfig::valid()`); 3D `core/linear.hpp` `resize(d)`, `planeProxy::resize(r)`, and `rowProxy::resize(c)` (ASan+UBSan clean); expanded freestanding `osdev/` toolkit (`config.hpp`, `math.hpp`, PMM `pageFrameAllocator`, `freeListAllocator` with ptr validation & coalescing, `poolAllocator` 1-bit `inUse_` double-free guard, SMP `sync.hpp`, `monotonicClock`, ChaCha20 + Lemire `rng`, `priorityScheduler`, clamped `ramFs::read`, `osdev_flags.cmake`).
 - **Fresh 3-tier benchmark (`Tests/Bench/BenchTiered.cpp`, GCC `-O3 -DNDEBUG -march=native`, 7 trials):**
@@ -817,7 +1030,7 @@ Final checks on Linux x86-64, GCC 16.2.1 and Clang 23.1.6, C++20:
 - **Prior v0.5.1-beta baseline:** Live GitHub Actions CI (`675f1ff`) 6/6 green; CTest 48/48 across GCC/Clang Debug/Release.
 - **v0.5.1-beta core updates:** `core/linear.hpp` (`ftl::vector<ftl::vector<T>>`, `ftl::vector<ftl::vector<ftl::vector<T>>>`, `ftl::linear<T, 2|3>` — single contiguous 1D buffer, zero-descriptor `uniform` mode, automatic `ragged` promotion, `compact()` demotion); `algorithms.hpp` 2-way Hoare + Tukey ninther partition, fused `RadixSortIntegral`, caller-scratch `RadixSortLsd`, `ftl::mem::*` dispatch, paired `MinMaxElement`, overflow-guarded `StableSort`; `memory.hpp` straight-line SSE2 `FindByte` (17..64 B) and `CopyOverlap*` AVX2 threshold; `core/vector.hpp` implicit-lifetime direct assignment fast path + `InsertNoAlias`; `core/hash_map.hpp` single-probe `FindSlotOrHole` + shift-only `LoadLimit` + word-by-word iterator scan + short-string avalanche; `core/deque.hpp`/`core/ring_buffer.hpp` trivial-destructor skip, bulk `Copy`, division-free wrap; `allocator.cpp` arch-guarded `mremap` syscall (`25` x86_64 / `216` aarch64, riscv64) + early return after `BufferOverflow` hook; paired atomic `gDebugCrossThreadHook` (core + SF); MSVC portability guards in `core/vector.hpp`, `algorithms.hpp`, and `BenchTiered.cpp` (MSVC runtime unverified locally).
 - **Crypto verified (still experimental, no external audit):** `CryptoVectorTest` **172,304 checks PASS** (SIMD + forced scalar `-DSF_CRYPTO_DISABLE_SIMD` + forced software AES `-DSF_CRYPTO_FORCE_SOFTWARE_AES=1`); `CryptoTest` 13,035; `CryptoAdvancedTest` 5,032; `python3 Tests/crypto_reference_check.py` passes (incl. OpenSSL EVP AES-128-GCM). Fixed `Tests/CryptoBench.cpp` `aes128-gcm-open` tag mismatch and added `aes256-gcm-open` + `pbkdf2-hmac-sha256-1000` (measured: AES-128-CTR **13.41 GB/s**, AES-256-CTR **10.10 GB/s**, Poly1305 **7.25 GB/s**, AES-128-GCM seal/open **4.58 / 4.70 GB/s**, AES-256-GCM seal/open **4.09 / 4.20 GB/s**, BLAKE3 **3.46 GB/s**, ChaCha20 **3.41 GB/s**, SHA-256 **2.42 GB/s**, PBKDF2-1000 **111.1 ns/iter**). Added `AesGcmHashPowers` stack wipe, public `hasData_` flag in `Poly1305::Update()`, and precomputed `innerMid_`/`outerMid_` midstates in `HmacSha256`.
-- **Nested `FTL_SAFETY_COMPILE=ON`:** `ftl_safety_compile` runs memory (ASan+UBSan+LSan) and threads (TSan) Debug HARD passes — **54/54** tests clean in each pass under strict `-Werror` flags (default CTest tree has 55 tests; `no_crt_audit` is excluded when sanitizer flags are present).
+- **Nested `FTL_SAFETY_COMPILE=ON`:** `ftl_safety_compile` runs memory (ASan+UBSan+LSan) and threads (TSan) Debug HARD passes with **54 tests each** (`FTL_BUILD_PROTOCOL_TESTS=OFF`; `no_crt_audit` is excluded when sanitizer flags are present); the default Linux CTest tree has **69 tests** (55 base + 14 protocol tests).
 - **SF tier matrix:** `sh Tools/run_sf_matrix.sh` passes GCC CORE/LIGHT/MEDIUM/HARD Debug+Release and Clang CORE/HARD Release; Debug audit mode finds the seeded matrix bugs (`seeded=7 detected=7 root=MATRIX-UAF`); Release containment `events=3` for LIGHT/MEDIUM/HARD; `ForensicsTest` passes.
 - **SIMD level matrix:** `sh Tools/run_simd_matrix.sh` configures, builds and runs selected core/SF/math/crypto/`simd_fun_test` tests for GCC+Clang × `FTL_SIMD_LEVEL=SCALAR|SSE2|AVX2`; default is AVX2 256-bit runtime-dispatched with scalar fallback, AVX-512 never emitted automatically. Forced per-function macros `FTL_SIMD_FUN_128/256/512/ALL/ALL_512` (`vectorize.hpp`) are covered by `Tests/SimdFunTest.cpp`: fixed 256 emits `ymm`, fixed 512/`ALL_512` AVX-512 clone emits `zmm`, `ALL_512` AVX2 clone emits `ymm`, and `ALL`/`ALL_512` resolvers exist on Linux x86 GCC/Clang; `_512`/`ALL_512` are explicit AVX-512 opt-ins only. Default AVX2-built Clang test binaries also run under `qemu-x86_64 -cpu qemu64` and `-cpu Nehalem` (no AVX2) and pass `core_containers_test`, `crypto_vector_test` (172,304 checks), `math_test` (378,705 checks) and `core_network_test` — one binary covers older/newer CPUs.
 - **Extreme suite:** historical 33-case matrix passed with identical checksums across GCC/Clang O3, GCC LTO, GCC `-Os`, Clang `-Oz` (each mean ≥1.5× threshold), SF LIGHT/MEDIUM/HARD, ASan+UBSan smoke cases, TSan smoke cases and GCC+Clang freestanding probes. Final 34-case core run (`--trials 15`): 33/34 wins, geomean 1.540×, arithmetic 1.668×, min 0.984×, max 4.330×, checksums OK, threshold PASS. Reproduce with `sh Tools/run_extreme_matrix.sh all`.
@@ -854,12 +1067,13 @@ CI workflows: `.github/workflows/ci.yml` (GCC/Clang Debug/Release, CTest, quicks
 | Math | `ftl::ma`, `ftl::ma::scalar`, `ftl::ma::avx2` | `math/math.hpp`, `math/core.hpp`, `math/geo.hpp`, `math/simd.hpp`, `math/phys.hpp`, `math/render.hpp`, `math/noise.hpp`, `math/interp.hpp`, `math/rng.hpp` |
 | Reactor/highload/net | `ftl::sf::net` | `reactor.hpp/.cpp`, `network.hpp/.cpp` |
 | Packet codec | `ftl::nw` | `network_codec.hpp` |
+| Protocol layer (v0.6.3-beta, experimental) | `ftl::protocol`, `ftl::http`, `ftl::protocol::http3`, `ftl::protocol::tls`, `ftl::protocol::quic`, `ftl::protocol::qpack`, `ftl::protocol::x509` | `protocol/http.hpp` (+ `http_types/message/router/parse/server/fs.hpp`), `http_client.hpp`, `dns.hpp`, `websocket.hpp`, `sha1.hpp`, `tls.hpp`, `https.hpp`, `wss.hpp`, `x25519.hpp`, `ed25519.hpp`, `x509.hpp`, `http2.hpp`, `hpack.hpp`, `quic_crypto.hpp`, `quic_tls.hpp`, `quic.hpp`, `qpack.hpp`, `http3.hpp`, `redis.hpp`, `mqtt.hpp` |
 | Crypto | `ftl::sf` | `crypto/crypto.hpp`, `crypto/*.hpp` |
 | Native/OS | `ftl::nt`, `ftl::os`, `ftl::osdev` | `nt.hpp/.cpp`, `os/os.hpp`, `os/*.hpp/.cpp`, `osdev/osdev.hpp` (**experimental** zero-syscall bare-metal kit: `bumpAllocator`, `poolAllocator`, `spinlock`/`mmio`/`portIo`, `tickTimer`, `rng`, cooperative `scheduler`, `ramFs`) |
 | Utilities | `ftl::random<T>`, `ftl::rng`, `ftl::conv`, `ftl::time` | `random.hpp`, `convert.hpp`, `time.hpp` |
 | Console/FS/mmap | `ftl`, `ftl::fs` | `console.hpp/.cpp`, `filesystem.hpp/.cpp`, `mmap.hpp/.cpp` |
-| Site | — | `site/` (92-page bilingual EN/RU docs, benchmarks, 3D lab, roadmap, community, FTL HTTP server on core `ftl::net::HighloadServer`, zero comments, no external CDN) |
-| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (55 CTest targets + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `Tests/Bench/BenchAlloc.cpp`/`BenchAsio.cpp`/`BenchNetScale.cpp` external comparisons + `Tools/run_external_compare.sh` + `Tools/run_net_scale.sh` + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `run_external_compare.sh`, `run_net_scale.sh`, `run_wine_bench.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
+| Site | — | `site/` (100-page bilingual EN/RU docs, benchmarks, 3D lab, roadmap, community, FTL HTTP server on core `ftl::net::HighloadServer`, zero comments, no external CDN) |
+| Examples/tests/tools | — | `Examples/` (`QuickStart`, `Calculator`, `Battleship`, `MiniGame`, `LocalhostDemo`, `kernel/`), `Tests/` (69 CTest targets on default Linux Release = 55 base + 14 POSIX protocol tests `HttpServerTest.cpp`, `HttpClientTest.cpp`, `DnsTest.cpp`, `WebSocketTest.cpp`, `WssTest.cpp`, `TlsCryptoTest.cpp`, `TlsTest.cpp`, `HttpsTest.cpp`, `Https2Test.cpp`, `Http2Test.cpp`, `QuicTest.cpp`, `Http3Test.cpp`, `RedisTest.cpp`, `MqttTest.cpp`, `TlsTestPems.hpp` + `Tests/Bench/BenchTiered.cpp` 3-tier bench + `Tests/Bench/` extreme benchmarks + `Tests/Bench/BenchAlloc.cpp`/`BenchAsio.cpp`/`BenchNetScale.cpp` external comparisons + `Tools/run_external_compare.sh` + `Tools/run_net_scale.sh` + `audit_no_stl.sh` + `audit_core_no_sf.sh` + `audit_no_crt.sh` + `crypto_reference_check.py`), `Tools/` (`run_extreme_matrix.sh`, `run_sf_matrix.sh`, `run_simd_matrix.sh`, `platform_matrix.sh`, `run_external_compare.sh`, `run_net_scale.sh`, `run_wine_bench.sh`, `summarize_bench.py`), `FOR_LLM.md`, `CRYPTO_AUDIT.md`, `STRESS_REPORT.md`, `LICENSE` |
 
 `FOR_LLM.md` is a compact token-efficient contract for AI agents working on the repository.
 
@@ -917,9 +1131,18 @@ make -C Examples/kernel qemu-test
 
 `qemu-test` boots the current kernel image with a minimal freestanding init and `-smp 2`, loads/unloads `ftl_kernel_demo.ko`, then loads `ftl_kernel_server.ko`, mounts devtmpfs, exercises the full protocol and 32-request PUT/GET/DEL bursts over `/dev/ftl_server`, checks non-blocking `EAGAIN`, non-root open denial, `SIGKILL` interruption of a blocked read (with pipe handshake proving the child reached `read`), small-buffer `EMSGSIZE` response preservation and `KEYS` truncation (`...` indicator, <=512 bytes), unloads it, and fails if the kernel log contains a warning, BUG, oops, panic, fail marker, arena leak or return-thunk warning. No root/sudo is required; direct `insmod` on the live host is optional and still needs root. GCC and Clang C++ builds are supported (`CXX=clang++ make -C Examples/kernel qemu-test`).
 
-CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl`** (SF layer + `ftl_core`) and **`ftl_c`** (C ABI from `C-api/`). CMake options: `SF_SAFETY_LEVEL` (`AUTO` default, or `LIGHT`/`MEDIUM`/`HARD`; emits `SF_SAFETY_LEVEL=SF_SAFETY_LEVEL_<tier>` for SF targets), `FTL_SAFETY_COMPILE` (compile-time safety profile + two nested ASan/UBSan and TSan test passes), `FTL_ENABLE_SANITIZERS`, `FTL_OPTIMIZE_FOR_SIZE` (`-Os`/`-Oz` + LTO), `FTL_SIMD_LEVEL` (`AVX2` default = 256-bit runtime-dispatched AVX2 max, `SSE2` = disable AVX2 kernels, `SCALAR` = no explicit SIMD; AVX-512 is rejected/never emitted), `FTL_BUILD_TESTS`, `FTL_BUILD_EXAMPLES`, `FTL_BUILD_BENCHMARKS`, `FTL_BUILD_C_API` (`ON` default).
+CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl`** (SF layer + `ftl_core`) and **`ftl_c`** (C ABI from `C-api/`). CMake options: `SF_SAFETY_LEVEL` (`AUTO` default, or `LIGHT`/`MEDIUM`/`HARD`; emits `SF_SAFETY_LEVEL=SF_SAFETY_LEVEL_<tier>` for SF targets), `FTL_SAFETY_COMPILE` (compile-time safety profile + two nested ASan/UBSan and TSan test passes), `FTL_ENABLE_SANITIZERS`, `FTL_OPTIMIZE_FOR_SIZE` (`-Os`/`-Oz` + LTO), `FTL_SIMD_LEVEL` (`AVX2` default = 256-bit runtime-dispatched AVX2 max, `SSE2` = disable AVX2 kernels, `SCALAR` = no explicit SIMD; AVX-512 is rejected/never emitted), `FTL_BUILD_TESTS`, `FTL_BUILD_PROTOCOL_TESTS` (`ON` default; POSIX-only `if(UNIX)` protocol tests, 14 targets on Linux Release; off in `FTL_SAFETY_COMPILE` nested passes), `FTL_BUILD_EXAMPLES`, `FTL_BUILD_BENCHMARKS`, `FTL_BUILD_C_API` (`ON` default).
 
 ---
+
+## v0.6.3-beta updates
+
+- Integrated the experimental `protocol/` stack into the release: HTTP/1.1 server/client, HTTPS/TLS 1.3, HTTP/2 (h2c + h2 over TLS ALPN), HTTP/3/QUIC, WebSocket/WSS, DNS resolver, Redis RESP2/RESP3 and MQTT 3.1.1 with lowercase-first APIs and legacy aliases. Linux Release default CTest: **69 tests = 55 base + 14 POSIX protocol tests**; `FTL_SAFETY_COMPILE` nested sanitizer passes run with `FTL_BUILD_PROTOCOL_TESTS=OFF` and **54 tests each** (`no_crt_audit` excluded). GCC 16.2.1/Clang 23.1.6 Release 69/69 with 0 warnings; ASan+UBSan smoke over protocol tests; audits and freestanding probes PASS.
+- TLS 1.3: chain validation enforces BasicConstraints CA/pathLen, KeyUsage keyCertSign/digitalSignature and ExtendedKeyUsage serverAuth/clientAuth/any on leaf/intermediate/trust anchor, validity/hostname/SAN; mTLS, ALPN/SNI, KeyUpdate receive and `readClosed` after `close_notify` (data after close rejected). X25519/Ed25519/X.509 with `TLS_AES_128_GCM_SHA256` and `TLS_CHACHA20_POLY1305_SHA256`.
+- HTTPS/HTTP2: `httpsServer` serves HTTPS/1.1 and h2 over TLS ALPN (`set.alpn("h2","http/1.1")`, `curl --http2`); HPACK/Huffman, flow control, Content-Length validation/rewrite, header validation (internal HTAB allowed; CR/LF/CTL/edge whitespace rejected), lifecycle freeze/snapshot; h2 static limits `maxH2FileBytes=4 MiB`, `maxH2TotalBufferedBytes=16 MiB`, `maxH2ConcurrentLargeResponses=4`, `maxConcurrentStreams=16`, 413/429/503, lease until send/reset, `keepAlive`/`keepAliveMaxRequests` via GOAWAY/RST REFUSED_STREAM/close. `httpServer::stop()` hard-closes active h2/TLS (no graceful GOAWAY/close_notify drain). HTTP/1 static `maxStaticFileBytes=4 MiB` (413 above).
+- QUIC/HTTP3: single event loop (`workers > 1` rejected, `start()==false`); Initial >=1200 + 3× anti-amplification; `onConnected`/STREAM only after ClientFinished/1-RTT; unique flow control; 256 streams (100 bidi + 100 uni advertised); HTTP/3 stream table 256 with unknown-uni cleanup; QPACK `decoderMaxCapacity`, base<=insertCount, post-base literals/delta base; control/QPACK stream uniqueness, SETTINGS-first validation, decoded `MAX_FIELD_SECTION_SIZE`, application error codes `0x1d` H3/QPACK. WS/WSS strict host/101/Upgrade/Connection/subprotocol/unmasked server frames; Redis RESP2/3 `parseDouble` fix; HTTP client redirect/sensitive-header/downgrade/non-idempotent retry/userAgent hardening.
+- Honest limits: protocol TLS/services are experimental and not externally audited; no RSA/ECDSA/TLS 1.2/PSK tickets/OCSP/CRL/HRR; no HTTP/2 push, streaming response API or client; no HTTP/3 client; QUIC lacks Retry/0-RTT/stateless reset/migration/key update/push/datagrams/trailers/CONNECT; HTTP chunked requests return 501, no Range/Last-Modified, finite SSE; Redis lacks TLS/cluster/Sentinel/RESP3 streamed; MQTT lacks 5/WS/TLS; MinGW runtime for new protocol modules is unverified (POSIX-only tests); TSan full matrix has pre-existing core/network races documented honestly; no protocol throughput claims. Recorded benchmark tables remain historical v0.6.2 measurements.
+- Windows test fixes from a native Windows CTest log: `RemoveDirectory` maps `ERROR_DIR_NOT_EMPTY` to `Error::DirectoryNotEmpty` via `RemoveDirectoryA`/`GetLastError`; `ProcessExists` opens with `PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE` so `WaitForSingleObject` works; Windows CTest prepends the compiler and `-print-file-name` detected runtime DLL directories to test `PATH` for all test targets (CMake >=3.22 `ENVIRONMENT_MODIFICATION`, older CMake `ENVIRONMENT`). Full native rerun pending; MSVC/MinGW runtime caveats unchanged.
 
 ## v0.6.2-beta updates
 
@@ -938,11 +1161,12 @@ CMake targets: **`ftl_core`** (pure release core, no SF defines/sources), **`ftl
 
 ## Status and limitations
 
-Beta v0.6.2-beta (**FreellFTL** — Free Low-Level Freestanding Template Library). Verified on Linux x86-64 usermode with GCC 16.2 and Clang 23.1; CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices. Windows x86-64 is compile-verified through a MinGW-w64 cross-build (GCC and Clang, 0 warnings) and covered by a Wine 11.23 compatibility probe (13/13 key exe rc=0; math tests rc=3 on Wine libm sine tolerance; not native Windows performance). Native MSVC/Windows runtime, macOS and BSD runtime remain unverified; the MSVC path is guarded but not yet built.
+Beta v0.6.3-beta (**FreellFTL** — Free Low-Level Freestanding Template Library; CMake `VERSION 0.6.3`). Verified on Linux x86-64 usermode with GCC 16.2.1 and Clang 23.1.6; default Linux Release CTest 69/69 (55 base + 14 POSIX protocol tests), `FTL_SAFETY_COMPILE` nested sanitizer passes 54 tests each with protocol tests off. CI runs GCC/Clang Debug/Release, sanitizers, audits, and SIMD matrices. Windows x86-64 is compile-verified through a MinGW-w64 cross-build (GCC and Clang, 0 warnings) and covered by a Wine 11.23 compatibility probe (13/13 key exe rc=0; math tests rc=3 on Wine libm sine tolerance; not native Windows performance). Native MSVC/Windows runtime, macOS and BSD runtime remain unverified; the MSVC path is guarded but not yet built.
 
 - Core/SF split: `ftl.hpp` (`ftl_core`) is zero-STL/CRT raw C++20; `ftl_sf.hpp` (`ftl`) adds optional checked containers, contracts, and soft containment.
 - Platform coverage: runtime tests run on Linux x86-64; Windows x86-64 has MinGW-w64 compile verification plus a Wine 11.23 compatibility probe (not native Windows); other cross-platform and kernel targets are compile/syntax-guarded via `Tools/platform_matrix.sh` and `osdev/`. Platform errno tables exist for Linux/Android/Emscripten/WASI/Darwin/BSD/Windows.
 - Benchmarks: indicative multi-trial Release measurements (`extreme_bench_core` final 34-case/15-trial: 33/34 wins vs STL, geomean 1.540×, arithmetic 1.668×, min 0.984×; historical 33-case matrix retains older numbers); host noise and CPU frequency scaling can shift individual cases. Network: BenchNetScale 2.5–3.3M RPS target reached, 1.5× over Asio target not reached (max ~1.28× at 2w/p8 io_uring); Linux epoll/io_uring core runtime verified, SF mirror is readiness-only, Windows Select compatibility verified under MinGW/Wine only, IOCP experimental and unintegrated.
+- Protocol layer (v0.6.3-beta, experimental): `protocol/` stack with HTTP/1.1 server/client, HTTPS/TLS 1.3, HTTP/2 (h2c and h2 over TLS ALPN), HTTP/3/QUIC, WebSocket/WSS, DNS resolver, Redis RESP2/RESP3 client and MQTT 3.1.1 client. New APIs use lowercase-first names (`httpServer`, `httpsServer`, `http2Server`, `http3Server`, `wsServer`, `wssServer`, `tlsServerSession`, `httpClient`, `dnsResolver`, `redisClient`, `mqttClient`); legacy PascalCase names remain aliases. Tests are POSIX-only (`if(UNIX)`, `FTL_BUILD_PROTOCOL_TESTS=ON` default); MinGW runtime for the new modules is unverified. Honest bounds: TLS 1.3 only with Ed25519/X25519/SHA-256 suites (no RSA/ECDSA/TLS 1.2/PSK tickets/OCSP/CRL/HRR; chain validation enforces BasicConstraints CA/pathLen, KeyUsage and EKU, validity/hostname/SAN); HTTP chunked requests return 501, no Range/Last-Modified, finite SSE, static `maxStaticFileBytes=4 MiB`; HTTP/2 has no push/streaming response and static buffers are bounded (`maxH2FileBytes=4 MiB`, `maxH2TotalBufferedBytes=16 MiB`, `maxH2ConcurrentLargeResponses=4`, `maxConcurrentStreams=16`, 413/429/503); `httpServer::stop()` hard-closes active h2/TLS without graceful GOAWAY/close_notify drain; QUIC/HTTP3 is a single event loop (`workers > 1` rejected) with no Retry/0-RTT/stateless reset/migration/key update/push/datagrams/trailers/CONNECT and no HTTP/3 client; Redis has no TLS/cluster/Sentinel/RESP3 streamed; MQTT has no MQTT 5/WS/TLS and synchronous keep-alive. TSan full matrix has pre-existing core/network races documented honestly. Protocol TLS and crypto remain experimental and not externally audited; not a production security boundary and no protocol throughput claims.
 - Scope: C++20 systems, networking, crypto, and OSDev facades; feedback and bug reports go to Telegram DM `@kaban2402`.
 ## License
 

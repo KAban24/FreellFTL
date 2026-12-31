@@ -233,15 +233,15 @@ void SharedMutex::LockSharedSlow() noexcept {
     }
 }
 
-void ConditionVariable::wait(Mutex& mutex) noexcept {
+void ConditionVariable::wait(Mutex& lock) noexcept {
     const Uint32 sequence = Sequence_.load(MemoryOrder::Relaxed);
     Waiters_.fetch_add(1, MemoryOrder::Relaxed);
-    mutex.unlock();
+    lock.unlock();
     while (Sequence_.load(MemoryOrder::Acquire) == sequence) {
         WaitAddress(&Sequence_, sequence);
     }
     Waiters_.fetch_sub(1, MemoryOrder::Relaxed);
-    mutex.lock();
+    lock.lock();
 }
 
 void Semaphore::AcquireSlow() noexcept {

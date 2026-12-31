@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FTL — Freestanding Template Library · benchmarks</title>
-<meta name="description" content="FTL benchmark tables and interactive charts: containers, parallel scaling, highload reactor server and scalable BenchNetScale HTTP keep-alive (epoll/io_uring vs Boost.Asio), Windows Select/Wine compatibility caveats, native ftl::nt layer, crypto, network codec and external STL alternatives (Abseil, Boost, Rust, mimalloc, Boost.Asio) on one noisy host.">
+<meta name="description" content="FTL benchmark tables and interactive charts: containers, parallel scaling, highload reactor server and scalable BenchNetScale HTTP keep-alive (epoll/io_uring vs Boost.Asio), Windows Select/Wine compatibility caveats, native ftl::nt layer, crypto, network codec, external STL alternatives (Abseil, Boost, Rust, mimalloc, Boost.Asio) and functional verification of the integrated v0.6.3-beta protocol layer (HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS 1.3, WebSocket/WSS, Redis, MQTT) on one noisy host.">
 <meta name="theme-color" content="#101214">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='2' fill='%23181c20'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='11' font-weight='700' text-anchor='middle' fill='%239ccc65'%3EFTL%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
@@ -15,7 +15,7 @@
   <div class="wrap header-inner">
     <a class="brand" href="index.html" aria-label="FTL">
       <span class="brand-mark">FTL</span>
-      <span class="brand-text"><span class="brand-name">FTL</span><span class="brand-sub" data-i18n="brand.sub">Freestanding Template Library · v0.6.2-beta</span></span>
+      <span class="brand-text"><span class="brand-name">FTL</span><span class="brand-sub" data-i18n="brand.sub">Freestanding Template Library · v0.6.3-beta</span></span>
     </a>
     <nav class="nav" id="primary-nav" aria-label="Primary">
       <a href="index.html" data-nav="index" data-i18n="nav.index">Overview</a>
@@ -110,6 +110,16 @@
   <section class="section">
     <div class="wrap">
       <div class="section-head">
+        <div><p class="eyebrow" data-i18n="bench.eyebrow.protocol">Functional verification</p><h2 class="section-title" data-i18n="bench.sec.protocol">Protocol stack verification (v0.6.3-beta, 69 CTest targets)</h2></div>
+        <p class="section-note" data-i18n="bench.note.protocol">Interop and vector evidence for the experimental protocol/ layer. These are functional checks, not throughput measurements, and do not change any recorded benchmark number.</p>
+      </div>
+      <div id="bench-protocol" class="stack"></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="section-head">
         <div><p class="eyebrow" data-i18n="bench.eyebrow.method">How to read and reproduce</p><h2 class="section-title" data-i18n="bench.sec.method">Methodology and caveats</h2></div>
       </div>
       <div class="two-col">
@@ -153,7 +163,7 @@ sh Tools/run_net_scale.sh</code></pre>
     <div class="footer-grid">
       <div class="footer-brand">
         <span class="brand-mark">FTL</span>
-        <p data-i18n="footer.about">FTL — Freestanding Template Library (v0.6.2-beta): header-first C++20 runtime with two release paths — core ftl.hpp + ftl_core (ftl::vector, ftl::string, ftl::deque, ftl::list, ftl::hashMap, zero SF checks, contracts or logs) and optional ftl_sf.hpp + ftl SF layer (checked containers, smart pointers, bilingual EN/RU diagnostics, contracts, Scheduler/parallel; Debug fail-fast trap and layer/namespace advisor SF-LAYER-XX, Release SF holds bugs via soft containment for stability so the program stays alive). Includes print/input, conversion/random/time helpers, highload reactor server, algorithms, experimental crypto with 172304-check vector audit, native syscalls, OS wrappers and math. Zero STL/CRT in library and app code (Tests and opt-in Bridge/StlBridge.hpp may use std). Verified on Linux x86-64 usermode. Repository references: README.md, FOR_LLM.md, CRYPTO_AUDIT.md and STRESS_REPORT.md.</p>
+        <p data-i18n="footer.about">FTL — Freestanding Template Library (v0.6.3-beta): header-first C++20 runtime with two release paths — core ftl.hpp + ftl_core (ftl::vector, ftl::string, ftl::deque, ftl::list, ftl::hashMap, zero SF checks, contracts or logs) and optional ftl_sf.hpp + ftl SF layer (checked containers, smart pointers, bilingual EN/RU diagnostics, contracts, Scheduler/parallel; Debug fail-fast trap and layer/namespace advisor SF-LAYER-XX, Release SF holds bugs via soft containment for stability so the program stays alive). Includes print/input, conversion/random/time helpers, highload reactor server, algorithms, experimental crypto with 172304-check vector audit, native syscalls, OS wrappers, math and a integrated v0.6.3-beta protocol layer (HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS 1.3, WebSocket/WSS, DNS, Redis, MQTT; POSIX-tested, experimental). Zero STL/CRT in library and app code (Tests and opt-in Bridge/StlBridge.hpp may use std). Verified on Linux x86-64 usermode. Repository references: README.md, FOR_LLM.md, CRYPTO_AUDIT.md and STRESS_REPORT.md.</p>
       </div>
       <div class="footer-col">
         <span class="footer-title" data-i18n="footer.manual">Manual</span>
@@ -171,7 +181,7 @@ sh Tools/run_net_scale.sh</code></pre>
       </div>
       <div class="footer-col">
         <span class="footer-title" data-i18n="footer.status">Status</span>
-        <span data-i18n="footer.st1">Beta v0.6.2-beta · C++20 · -fno-exceptions -fno-rtti</span>
+        <span data-i18n="footer.st1">Beta v0.6.3-beta · C++20 · -fno-exceptions -fno-rtti</span>
         <span data-i18n="footer.st2">Verified: Linux x86-64 usermode</span>
         <span data-i18n="footer.st3">Crypto: experimental, unaudited</span>
       </div>

@@ -6029,6 +6029,24 @@ inline HighloadServer<Handler> makeServer() noexcept {
     return HighloadServer<Handler>();
 }
 
+// Lowercase-first aliases for new protocol layers; legacy names stay valid.
+using serverConfig = ServerConfig;
+using connection = Connection;
+using workerContext = WorkerContext;
+using byteSpan = ByteSpan;
+using mutableByteSpan = MutableByteSpan;
+using reactorError = ReactorError;
+using closeReason = CloseReason;
+using connectionPhase = ConnectionPhase;
+using workerStats = WorkerStats;
+using frameView = FrameView;
+using frameDecoder = FrameDecoder;
+using tcpStream = TcpStream;
+using tcpListener = TcpListener;
+using udpSocket = UdpSocket;
+template <typename Handler, typename BackendSpec = BestReactorBackend>
+using highloadServer = HighloadServer<Handler, BackendSpec>;
+
 } // namespace ftl::net
 
 #include "network_sockets_impl.hpp"

@@ -436,4 +436,16 @@ private:
     alignas(sizeof(T)) T Value_;
 };
 
+template <typename T>
+using atomic = Atomic<T>;
+
+namespace memoryOrder {
+inline constexpr MemoryOrder relaxed = MemoryOrder::Relaxed;
+inline constexpr MemoryOrder consume = MemoryOrder::Consume;
+inline constexpr MemoryOrder acquire = MemoryOrder::Acquire;
+inline constexpr MemoryOrder release = MemoryOrder::Release;
+inline constexpr MemoryOrder acqRel = MemoryOrder::AcqRel;
+inline constexpr MemoryOrder seqCst = MemoryOrder::SeqCst;
+} // namespace memoryOrder
+
 } // namespace ftl

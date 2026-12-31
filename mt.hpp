@@ -1164,6 +1164,27 @@ private:
     bool Joinable_;
 };
 
+// Lowercase-first aliases for new APIs; legacy PascalCase names stay valid.
+using atomicFlag = AtomicFlag;
+using mutex = Mutex;
+using spinMutex = SpinMutex;
+using recursiveMutex = RecursiveMutex;
+using sharedMutex = SharedMutex;
+using conditionVariable = ConditionVariable;
+using semaphore = Semaphore;
+using latch = Latch;
+using barrier = Barrier;
+using onceFlag = OnceFlag;
+using thread = Thread;
+namespace thisThread = ThisThread;
+
+template <typename Lock>
+using lockGuard = LockGuard<Lock>;
+template <typename Lock>
+using uniqueLock = UniqueLock<Lock>;
+template <typename Lock>
+using sharedLock = SharedLock<Lock>;
+
 } // namespace mt
 } // namespace ftl
 

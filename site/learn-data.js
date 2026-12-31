@@ -467,8 +467,8 @@ ftl::print("min =", values[0], "max =", values[4]);`;
                 text: B("The repository CMakeLists builds target `ftl_core`. Link your executable against it: `target_link_libraries(hello PRIVATE ftl_core)`. A direct compiler command line is listed on the Community page and in README.md; it needs the core `.cpp` runtime files plus `-pthread -ldl`.",
                         "CMakeLists репозитория собирает цель `ftl_core`. Слинкуйте свой исполняемый файл с ней: `target_link_libraries(hello PRIVATE ftl_core)`. Прямая команда компилятора приведена на странице «Сообщество» и в README.md; ей нужны core-исходники `.cpp` рантайма и флаги `-pthread -ldl`.") },
               { t: "note", kind: "warn", title: B("Beta status", "Статус беты"),
-                text: B("FTL is beta v0.6.2-beta. The API may still change without compatibility shims. Verified target is Linux x86-64 usermode. The core path performs no bounds checks on containers, so validate inputs yourself.",
-                        "FTL — бета v0.6.2-beta. API ещё может меняться без слоёв совместимости. Проверенная цель — Linux x86-64 usermode. Core-путь не проверяет границы контейнеров, поэтому проверяйте входы сами.") }
+                text: B("FTL is beta v0.6.3-beta. The API may still change without compatibility shims. Verified target is Linux x86-64 usermode. The core path performs no bounds checks on containers, so validate inputs yourself.",
+                        "FTL — бета v0.6.3-beta. API ещё может меняться без слоёв совместимости. Проверенная цель — Linux x86-64 usermode. Core-путь не проверяет границы контейнеров, поэтому проверяйте входы сами.") }
             ]
           },
           {
@@ -632,7 +632,7 @@ ftl::print("min =", values[0], "max =", values[4]);`;
                 "Ежедневная инженерная работа с FTL: все настройки сервера и колбэки обработчика, правила typed-payload в пакетах, backpressure и таймауты, воспроизводимость случайных чисел, управление потоком в пуле и реалистичный цикл проверки."),
         meta: [
           B("Settings tables + flows", "Таблицы настроек и сценарии"),
-          B("7 chapters · ~45 min", "7 глав · ~45 мин"),
+          B("8 chapters · ~55 min", "8 глав · ~55 мин"),
           B("Core vs SF guidance", "Ориентир core vs SF")
         ],
         chapters: [
@@ -839,6 +839,55 @@ ftl::print("min =", values[0], "max =", values[4]);`;
                 { href: "benchmarks.html", text: B("All benchmark tables", "Все таблицы бенчмарков") }
               ] }
             ]
+          },
+          {
+            id: "protocol-layer",
+            title: B("Protocol layer: HTTP, TLS, WebSocket, HTTP/2-3, Redis, MQTT", "Протокольный слой: HTTP, TLS, WebSocket, HTTP/2-3, Redis, MQTT"),
+            kicker: B("Chapter 08", "Глава 08"),
+            blocks: [
+              { t: "p", text: B("The integrated v0.6.3-beta `protocol/` layer sits on top of core `HighloadServer` and sockets and exposes lowercase-first OOP APIs: `httpServer`, `httpsServer`, `http2Server`, `http3Server`, `wsServer`, `wssServer`, `tlsServerSession`, `httpClient`, `dnsResolver`, `redisClient`, `mqttClient`. Legacy PascalCase names remain aliases. Everything is zero-STL/CRT, exception-free and RTTI-free; tests are POSIX-only under CMake `if(UNIX)` with `FTL_BUILD_PROTOCOL_TESTS=ON` default (14 protocol targets in 69 default Linux CTest tests).",
+                                         "Интегрированный слой `protocol/` v0.6.3-beta лежит поверх core `HighloadServer` и сокетов и даёт ООП-API с первой частью имени в нижнем регистре: `httpServer`, `httpsServer`, `http2Server`, `http3Server`, `wsServer`, `wssServer`, `tlsServerSession`, `httpClient`, `dnsResolver`, `redisClient`, `mqttClient`. Старые PascalCase-имена сохранены как псевдонимы. Всё без STL/CRT, исключений и RTTI; тесты только POSIX под CMake `if(UNIX)` с `FTL_BUILD_PROTOCOL_TESTS=ON` по умолчанию (14 протокольных целей в 69 тестах CTest в Linux по умолчанию).") },
+              { t: "table", head: [B("Module", "Модуль"), B("What it does", "Что делает"), B("Honest limit", "Честное ограничение")], rows: [
+                [B("`httpServer`", "`httpServer`"), B("Routes/groups/middleware/params/wildcards, static ETag/304/HEAD, maxStaticFileBytes=4 MiB (413 above), openat/O_NOFOLLOW + openBeneath, SSE, keep-alive/pipelining, 413/431", "Маршруты/группы/middleware/параметры/wildcards, статические ETag/304/HEAD, maxStaticFileBytes=4 МиБ (выше 413), openat/O_NOFOLLOW + openBeneath, SSE, keep-alive/pipelining, 413/431"), B("Chunked request -> 501; no Range/Last-Modified; finite handler-scoped SSE; metadata ETag; router()/tlsContext() const-only", "Chunked-запрос -> 501; нет Range/Last-Modified; конечный SSE в рамках обработчика; метаданный ETag; router()/tlsContext() только const")],
+                [B("`httpClient` + `dnsResolver`", "`httpClient` + `dnsResolver`"), B("Sync HTTP/1.1, redirects with downgrade rejection and sensitive-header stripping, non-idempotent retry safety, userAgent validation, keep-alive, HTTPS via TLS, UDP+TCP DNS", "Синхронный HTTP/1.1, редиректы с отклонением downgrade и удалением чувствительных заголовков, безопасность повторов неидемпотентных запросов, валидация userAgent, keep-alive, HTTPS через TLS, DNS UDP+TCP"), B("No HTTP/2 client; resolver one per thread; no EDNS", "Нет HTTP/2-клиента; резолвер один на поток; без EDNS")],
+                [B("`httpsServer` / TLS 1.3 / WSS", "`httpsServer` / TLS 1.3 / WSS"), B("TLS 1.3 server+client, X25519/Ed25519/X.509, ALPN h2+http/1.1, mTLS/SNI/KeyUpdate, readClosed after close_notify; chain enforces BasicConstraints CA/pathLen, KeyUsage keyCertSign/digitalSignature, EKU serverAuth/clientAuth/any on leaf/intermediate/anchor, validity/hostname/SAN; WSS client", "TLS 1.3 сервер+клиент, X25519/Ed25519/X.509, ALPN h2+http/1.1, mTLS/SNI/KeyUpdate, readClosed после close_notify; цепочка требует BasicConstraints CA/pathLen, KeyUsage keyCertSign/digitalSignature, EKU serverAuth/clientAuth/any на листе/промежуточном/якоре, срок/hostname/SAN; WSS-клиент"), B("Ed25519/X25519/SHA-256 only; no RSA/ECDSA/TLS1.2/PSK/OCSP/CRL/HRR; unaudited", "Только Ed25519/X25519/SHA-256; без RSA/ECDSA/TLS1.2/PSK/OCSP/CRL/HRR; без аудита")],
+                [B("`http2Server` + HPACK", "`http2Server` + HPACK"), B("h2c prior-knowledge and h2 over TLS ALPN via httpsServer; transport-agnostic session, RFC 7541 HPACK C.1-C.6, flow control, Content-Length validation/rewrite, header validation (internal HTAB allowed; CR/LF/CTL/edge spaces rejected); static limits 4 MiB file / 16 MiB buffered / 4 large responses / 16 streams, 413/429/503, lease until send/reset, keepAlive via GOAWAY/RST REFUSED_STREAM/close", "h2c prior-knowledge и h2 поверх TLS ALPN через httpsServer; транспорт-независимая сессия, HPACK RFC 7541 C.1-C.6, flow control, проверка/перезапись Content-Length, валидация заголовков (внутренний HTAB разрешён; CR/LF/CTL/крайние пробелы отклоняются); статические лимиты 4 МиБ файл / 16 МиБ буфер / 4 крупных ответа / 16 потоков, 413/429/503, lease до отправки/сброса, keepAlive через GOAWAY/RST REFUSED_STREAM/close"), B("No push/PRIORITY scheduler/streaming response (buffered static bodies bounded); no HTTP/2 client; stop() hard-closes active h2/TLS without graceful GOAWAY/close_notify drain", "Нет push/планировщика PRIORITY/потокового ответа (буферизованные статические тела ограничены); HTTP/2-клиента нет; stop() жёстко закрывает активные h2/TLS без плавного GOAWAY/close_notify")],
+                [B("`http3Server` + QUIC", "`http3Server` + QUIC"), B("QUIC v1 + HTTP/3 + QPACK, AES-GCM/ChaCha20, curl --http3-only interop; single event loop (workers>1 rejected, start()==false), Initial>=1200 + 3x anti-amplification, onConnected/STREAM only after ClientFinished/1-RTT, unique flow control, 256 streams (100 bidi + 100 uni advertised), HTTP/3 stream table 256 unknown-uni cleanup; QPACK decoderMaxCapacity/base<=insertCount/post-base/delta base, control/QPACK uniqueness, SETTINGS-first, decoded MAX_FIELD_SECTION_SIZE, 0x1d errors, PTO repeats original datagram", "QUIC v1 + HTTP/3 + QPACK, AES-GCM/ChaCha20, интероп curl --http3-only; один event loop (workers>1 отклоняется, start()==false), Initial>=1200 + 3x anti-amplification, onConnected/STREAM только после ClientFinished/1-RTT, уникальный flow control, 256 потоков (заявлено 100 bidi + 100 uni), таблица потоков HTTP/3 256 с очисткой unknown-uni; QPACK decoderMaxCapacity/base<=insertCount/post-base/delta base, уникальность control/QPACK, SETTINGS-first, декодированный MAX_FIELD_SECTION_SIZE, ошибки 0x1d, PTO повторяет исходную датаграмму"), B("No Retry/0-RTT/stateless reset/migration/key update/push/datagrams/trailers/CONNECT; no HTTP/3 client; same TLS limits", "Без Retry/0-RTT/stateless reset/миграции/key update/push/datagrams/trailers/CONNECT; без HTTP/3-клиента; те же лимиты TLS")],
+                [B("`wsServer` / `wssServer`", "`wsServer` / `wssServer`"), B("RFC 6455 strict host validation/handshake/frames, callbacks, Node/curl interop, synchronous wssClient; WSS enforces strict 101/Upgrade/Connection/subprotocol and rejects masked server frames", "Строгая проверка host/handshake/кадров RFC 6455, callbacks, интероп Node/curl, синхронный wssClient; WSS требует строгие 101/Upgrade/Connection/subprotocol и отклоняет замаскированные серверные кадры"), B("WSS shares TLS limits; send from worker callback; no extensions; one subprotocol", "WSS делит лимиты TLS; отправка из worker callback; без расширений; один subprotocol")],
+                [B("`redisClient` / `mqttClient`", "`redisClient` / `mqttClient`"), B("RESP2/RESP3 (parseDouble fixed) commands/pipeline/pub-sub; MQTT 3.1.1 QoS 0/1/2, will, wildcards", "Команды RESP2/RESP3 (исправлен parseDouble)/pipeline/pub-sub; MQTT 3.1.1 QoS 0/1/2, will, wildcards"), B("Redis no TLS/cluster/Sentinel/RESP3 streamed; MQTT no 5/WS/TLS, synchronous keep-alive", "Redis без TLS/cluster/Sentinel/RESP3 streamed; MQTT без 5/WS/TLS, синхронный keep-alive")]
+              ] },
+              { t: "code", file: "protocol_http.cpp", lang: "cpp", code: `#include "protocol/http.hpp"
+#include "protocol/http_client.hpp"
+
+using namespace ftl::protocol;
+namespace http = ftl::http;
+
+void hello(http::httpRequest&, http::httpResponse& response, void*) noexcept {
+    response.status(200).text("hello");
+}
+
+void serve() {
+    httpServer server;
+    server.set.bind("127.0.0.1").port(0).workers(2);
+    server.get("/hello", hello);
+    if (server.start()) {
+        httpClient client;
+        client.set.timeout(2000);
+        const httpClientResponse reply =
+            client.get("http://127.0.0.1:8080/hello");
+        (void)reply;
+        server.stop();
+    }
+}` },
+              { t: "note", kind: "warn", title: B("Integrated in v0.6.3-beta, experimental, POSIX-only", "Интегрирован в v0.6.3-beta, экспериментально, только POSIX"),
+                text: B("The protocol layer is integrated in v0.6.3-beta and verified on Linux by 69 default CTest targets (55 base + 14 POSIX protocol tests; GCC 16.2.1/Clang 23.1.6 Release 69/69, 0 warnings; ASan+UBSan smoke over protocol tests; audits and freestanding probes PASS). FTL_SAFETY_COMPILE nested memory/threads passes run 54 tests each with FTL_BUILD_PROTOCOL_TESTS=OFF; the TSan full matrix has pre-existing core/network races documented honestly. Interop checks with curl, OpenSSL and Node plus RFC vectors are functional evidence, not throughput benchmarks. Protocol TLS and services are not externally audited and not a production security boundary; MinGW runtime for the new modules is unverified. Read the protocol docs pages and STRESS_REPORT.md section 13 before relying on them.",
+                        "Протокольный слой интегрирован в v0.6.3-beta и проверен на Linux 69 целями CTest по умолчанию (55 базовых + 14 POSIX-тестов протоколов; GCC 16.2.1/Clang 23.1.6 Release 69/69, 0 предупреждений; ASan+UBSan smoke по протокольным тестам; аудиты и freestanding-пробы PASS). Вложенные memory/threads-проходы FTL_SAFETY_COMPILE запускают по 54 теста с FTL_BUILD_PROTOCOL_TESTS=OFF; полная матрица TSan имеет известные старые гонки core/network. Проверки интеропа с curl, OpenSSL и Node плюс векторы RFC — функциональные доказательства, а не бенчмарки пропускной способности. Протокольный TLS и сервисы не прошли внешний аудит и не являются продуктивной границей безопасности; рантайм MinGW для новых модулей не проверен. Прочитайте страницы protocol в документации и STRESS_REPORT.md раздел 13 перед использованием.") },
+              { t: "links", items: [
+                { href: "docs.html#protocol.overview", text: B("Protocol layer reference", "Справочник протокольного слоя") },
+                { href: "docs.html#protocol.http", text: B("HTTP server reference", "Справочник HTTP-сервера") },
+                { href: "benchmarks.html", text: B("Protocol verification table", "Таблица проверки протоколов") }
+              ] }
+            ]
           }
         ]
       },
@@ -997,8 +1046,8 @@ ftl::print("min =", values[0], "max =", values[4]);`;
             title: B("Source map, caveats and verification", "Карта исходников, оговорки и проверка"),
             kicker: B("Chapter 07", "Глава 07"),
             blocks: [
-              { t: "p", text: B("Use this map to jump from an internal behavior to the file that implements it and to the API reference page for signatures. The reference keeps 92 pages; the Learn tab is a guided path into them.",
-                                         "Эта карта ведёт от внутреннего поведения к файлу с реализацией и к странице справочника API с сигнатурами. В справочнике по-прежнему 92 страницы; вкладка «Учебник» — направляющий путь по ним.") },
+              { t: "p", text: B("Use this map to jump from an internal behavior to the file that implements it and to the API reference page for signatures. The reference keeps 100 pages; the Learn tab is a guided path into them.",
+                                         "Эта карта ведёт от внутреннего поведения к файлу с реализацией и к странице справочника API с сигнатурами. В справочнике теперь 100 страниц; вкладка «Учебник» — направляющий путь по ним.") },
               { t: "table", head: [B("File", "Файл"), B("Responsibility", "Ответственность"), B("Reference", "Справочник")], rows: [
                 [B("`ftl.hpp`", "`ftl.hpp`"), B("Core umbrella; no SF headers", "Core-зонтик; без SF-заголовков"), { href: "docs.html#base.ftl", text: B("base.ftl", "base.ftl") }],
                 [B("`memory.hpp`", "`memory.hpp`"), B("Raw copy/fill/compare, runtime AVX2 dispatch and scalar reference", "Копирование/заполнение/сравнение, рантайм-диспетчер AVX2 и скалярный эталон"), { href: "docs.html#base.memory", text: B("base.memory", "base.memory") }],
@@ -1009,10 +1058,12 @@ ftl::print("min =", values[0], "max =", values[4]);`;
                 [B("`core/packet.hpp`", "`core/packet.hpp`"), B("`PacketBuilder` fluent payload and frame sending", "`PacketBuilder`: fluent payload и отправка кадров"), { href: "docs.html#net.buffers", text: B("net.buffers", "net.buffers") }],
                 [B("`crypto/crypto_simd.hpp`", "`crypto/crypto_simd.hpp`"), B("CPU feature detection and runtime SIMD dispatch for crypto", "Определение возможностей CPU и рантайм-диспетчер SIMD для криптографии"), { href: "docs.html#crypto.vectors", text: B("crypto.vectors", "crypto.vectors") }],
                 [B("`core/crypto.hpp`", "`core/crypto.hpp`"), B("Public `ftl::crypto` facade aliases", "Публичные псевдонимы фасада `ftl::crypto`"), { href: "docs.html#crypto.core", text: B("crypto.core", "crypto.core") }],
-                [B("`algorithms.hpp`", "`algorithms.hpp`"), B("Sort radix fast path, search and sequence algorithms", "Radix-путь сортировки, поиск и алгоритмы последовательностей"), { href: "docs.html#algo.sort", text: B("algo.sort", "algo.sort") }]
+                [B("`algorithms.hpp`", "`algorithms.hpp`"), B("Sort radix fast path, search and sequence algorithms", "Radix-путь сортировки, поиск и алгоритмы последовательностей"), { href: "docs.html#algo.sort", text: B("algo.sort", "algo.sort") }],
+                [B("`protocol/http.hpp`", "`protocol/http.hpp`"), B("Integrated v0.6.3-beta protocol layer: HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS 1.3 (BasicConstraints/KeyUsage/EKU chain checks), WebSocket/WSS, DNS, Redis, MQTT; 14 POSIX protocol tests in 69 default CTest targets", "Интегрированный протокольный слой v0.6.3-beta: HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS 1.3 (проверка цепочки BasicConstraints/KeyUsage/EKU), WebSocket/WSS, DNS, Redis, MQTT; 14 POSIX-тестов протоколов в 69 целях CTest по умолчанию"), { href: "docs.html#protocol.overview", text: B("protocol.overview", "protocol.overview") }],
+                [B("`protocol/tls.hpp`", "`protocol/tls.hpp`"), B("TLS 1.3 server/client, X25519/Ed25519/X.509 chain BasicConstraints/KeyUsage/EKU checks, readClosed after close_notify, HTTPS/WSS facades and ALPN h2", "TLS 1.3 сервер/клиент, X25519/Ed25519/X.509, проверка цепочки BasicConstraints/KeyUsage/EKU, readClosed после close_notify, фасады HTTPS/WSS и ALPN h2"), { href: "docs.html#protocol.tls", text: B("protocol.tls", "protocol.tls") }]
               ] },
               { t: "links", items: [
-                { href: "docs.html", text: B("Full 92-page API reference", "Полный справочник API на 92 страницы") },
+                { href: "docs.html", text: B("Full 100-page API reference", "Полный справочник API на 100 страниц") },
                 { href: "benchmarks.html", text: B("Benchmark tables and charts", "Таблицы и графики бенчмарков") },
                 { href: "community.html", text: B("Reproduce tests and report bugs", "Воспроизвести тесты и сообщить о багах") },
                 { href: "roadmap.html", text: B("Roadmap and plans", "Планы и дорожная карта") }

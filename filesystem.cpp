@@ -646,8 +646,8 @@ Error OsRmdir(void*, const char* path) noexcept {
     if (path == nullptr) {
         return Error::InvalidArgument;
     }
-    if (::_rmdir(path) != 0) {
-        return FromErrnoValue(ftl::sys::Errno());
+    if (::RemoveDirectoryA(path) == 0) {
+        return FromWin32Error(::GetLastError());
     }
     return Error::None;
 }

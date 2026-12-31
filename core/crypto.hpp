@@ -138,6 +138,21 @@ using ::ftl::sf::u8;
 using ::ftl::sf::uptr;
 using ::ftl::sf::usize;
 
+// Lowercase-first aliases for new protocol layers; legacy names stay valid.
+using sha256 = Sha256;
+using sha384 = Sha384;
+using sha512 = Sha512;
+using hmacSha256 = HmacSha256;
+using hmacSha512 = HmacSha512;
+using aes128 = Aes128;
+using aes256 = Aes256;
+using aes128Gcm = Aes128Gcm;
+using aes256Gcm = Aes256Gcm;
+using aesGcm = AesGcm;
+using chacha20 = ChaCha20;
+using chacha20Poly1305 = ChaCha20Poly1305;
+using secureRandom = SecureRandom;
+
 namespace detail {
 using namespace ::ftl::sf::detail;
 } // namespace detail

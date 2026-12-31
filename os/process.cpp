@@ -563,9 +563,9 @@ bool ProcessExists(ProcessId processId) noexcept {
         return false;
     }
 #if defined(PROCESS_QUERY_LIMITED_INFORMATION)
-    const DWORD access = PROCESS_QUERY_LIMITED_INFORMATION;
+    const DWORD access = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
 #else
-    const DWORD access = PROCESS_QUERY_INFORMATION;
+    const DWORD access = PROCESS_QUERY_INFORMATION | SYNCHRONIZE;
 #endif
     const HANDLE handle =
         ::OpenProcess(access, FALSE, static_cast<DWORD>(processId));
