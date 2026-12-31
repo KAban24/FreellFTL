@@ -589,11 +589,15 @@ void lateNotFoundHandler(ftl::http::httpRequest&,
 } // namespace
 
 int main() {
-    const std::string baseDir =
-        "/tmp/opencode/http_proto/htdocs_" + std::to_string(::getpid());
-    const std::string parentDir = "/tmp/opencode/http_proto";
-    const std::string outsideFile =
-        parentDir + "/outside_" + std::to_string(::getpid()) + ".txt";
+    const char* tempRoot = std::getenv("TMPDIR");
+    if (tempRoot == nullptr || tempRoot[0] == '\0') {
+        tempRoot = "/tmp";
+    }
+    const std::string pidText = std::to_string(::getpid());
+    const std::string parentDir =
+        std::string(tempRoot) + "/ftl_http_proto_" + pidText;
+    const std::string baseDir = parentDir + "/htdocs";
+    const std::string outsideFile = parentDir + "/outside_" + pidText + ".txt";
     (void)::mkdir(parentDir.c_str(), 0755);
     (void)::mkdir(baseDir.c_str(), 0755);
     (void)::mkdir((baseDir + "/sub").c_str(), 0755);
@@ -1358,6 +1362,16 @@ int main() {
     }
 
     (void)::unlink(bigStaticPath.c_str());
+    (void)::unlink((baseDir + "/index.html").c_str());
+    (void)::unlink((baseDir + "/hello.txt").c_str());
+    (void)::unlink((baseDir + "/sub/data.json").c_str());
+    (void)::unlink((baseDir + "/cache.txt").c_str());
+    (void)::unlink(outsideFile.c_str());
+    (void)::unlink(linkFile.c_str());
+    (void)::unlink(linkDir.c_str());
+    (void)::rmdir((baseDir + "/sub").c_str());
+    (void)::rmdir(baseDir.c_str());
+    (void)::rmdir(parentDir.c_str());
     std::printf("HttpServerTest: %d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }
