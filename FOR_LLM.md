@@ -878,7 +878,7 @@ historical record).
 - `C-api/README.md` — C ABI layout, networking/crypto semantics, OSDev backend notes.
 - `osdev/README.md` — freestanding toolkit modules, HAL tables, kernel flags.
 - `site/` — bilingual EN/RU documentation site source (GitHub Pages
-  `https://kaban24.github.io/FTL/`), served by `site/server.cpp`.
+  `https://kaban24.github.io/FreellFTL/`), served by `site/server.cpp`.
 - `Tests/Bench/` — `BenchHarness.hpp`/`BenchMain.cpp`, suite modules, `BenchAlloc.cpp`,
   `BenchAsio.cpp`, `BenchNetScale.cpp`, `BenchTiered.cpp`; `Tools/run_external_compare.sh`,
   `Tools/run_net_scale.sh`, `Tools/run_wine_bench.sh` and matrix scripts.
